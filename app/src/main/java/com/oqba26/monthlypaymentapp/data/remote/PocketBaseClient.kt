@@ -27,6 +27,7 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -193,11 +194,55 @@ class PocketBaseClient(
         if (!response.status.isSuccess()) {
             val errorText = response.bodyAsText()
             Log.e(TAG, "خطا در دریافت $collectionName: $errorText")
-            return emptyList()
+            throw RuntimeException("خطا در دریافت $collectionName (${response.status.value}): $errorText")
         }
 
         val bodyText = response.bodyAsText()
         return json.decodeFromString<PocketBaseListResponse<T>>(bodyText).items
+    }
+
+    /**
+     * دریافت تمام رکوردهای یک کالکشن با پیمایش کامل صفحات
+     */
+    suspend inline fun <reified T> getAllRecords(
+        collectionName: String,
+        perPage: Int = 500,
+        filter: String? = null,
+        sort: String? = null
+    ): List<T> {
+        val cleanBaseUrl = baseUrl.trimEnd('/')
+        val allItems = mutableListOf<T>()
+        var page = 1
+        var totalPages = 1
+
+        while (page <= totalPages) {
+            val response = httpClient.get("$cleanBaseUrl/api/collections/$collectionName/records") {
+                parameter("page", page)
+                parameter("perPage", perPage)
+                if (!filter.isNullOrEmpty()) {
+                    parameter("filter", filter)
+                }
+                if (!sort.isNullOrEmpty()) {
+                    parameter("sort", sort)
+                }
+                authToken?.let { token ->
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+            }
+
+            if (!response.status.isSuccess()) {
+                val errorText = response.bodyAsText()
+                Log.e(TAG, "خطا در دریافت صفحه $page از $collectionName: $errorText")
+                throw RuntimeException("خطا در دریافت $collectionName (${response.status.value}): $errorText")
+            }
+
+            val (_, _, parsedTotalPages, _, items) = json.decodeFromString<PocketBaseListResponse<T>>(response.bodyAsText())
+            allItems.addAll(items)
+            totalPages = parsedTotalPages.coerceAtLeast(1)
+            page++
+        }
+
+        return allItems
     }
 
     /**
@@ -402,6 +447,8 @@ class PocketBaseClient(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "خطا در ریل‌تایم PocketBase، تلاش مجدد...", e)
             }

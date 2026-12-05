@@ -14,4 +14,5 @@ data class DeviceRecord(
     @SerialName("allowBackup") val allowBackup: Boolean = false,
     @SerialName("allowLogout") val allowLogout: Boolean = false,
     @SerialName("lastActive") val lastActive: Long = 0L,
+    @SerialName("fcmToken") val fcmToken: String = "",
 )

@@ -79,13 +79,16 @@ class LocalPersonRepository(
                 personDao.deleteByIds(deletedPersonIds)
             }
 
+            val deletedPersonIdSet = deletedPersonIds.toSet()
             val serverPaymentIds = payments.map { it.id }.toSet()
             val offlinePayments = localPayments.filter { it.needsSync && it.id !in serverPaymentIds && it.id !in pendingIds }
             for (p in offlinePayments) {
                 paymentDao.insertAllPaymentRecords(listOf(p))
                 syncQueueDao.insert(SyncQueue(entityId = p.id, type = SyncType.PAYMENT, operation = SyncOperation.INSERT))
             }
-            val deletedPaymentIds = localPayments.filter { !it.needsSync && it.id !in serverPaymentIds && it.id !in pendingIds }.map { it.id }
+            val deletedPaymentIds = localPayments
+                .filter { !it.needsSync && it.id !in pendingIds && (it.id !in serverPaymentIds || it.personId in deletedPersonIdSet) }
+                .map { it.id }
             if (deletedPaymentIds.isNotEmpty()) {
                 paymentDao.deleteByIds(deletedPaymentIds)
             }
@@ -104,6 +107,35 @@ class LocalPersonRepository(
                 paymentDao.deleteByIds(duplicatePayments)
                 for (dupId in duplicatePayments) {
                     syncQueueDao.insert(SyncQueue(entityId = dupId, type = SyncType.PAYMENT, operation = SyncOperation.DELETE))
+                }
+            }
+        }
+    }
+
+    /**
+     * درج/به‌روزرسانی غیرمخرب برای سینک‌های جزئی (مثل پوش نوتیفیکیشن FCM و Worker).
+     * برخلاف [mergeFromServer]، هیچ رکورد محلیِ قدیمی‌تری را به خاطر نبودن در لیستِ جزئی حذف نمی‌کند.
+     */
+    suspend fun upsertPartialFromServer(persons: List<Person>, payments: List<PaymentRecord>) {
+        if (persons.isEmpty() && payments.isEmpty()) return
+        database.withTransaction {
+            val pendingIds = syncQueueDao.getAllPending().map { it.entityId }.toSet() +
+                recentlyDeletedPersonIds +
+                recentlyDeletedPaymentIds
+
+            if (persons.isNotEmpty()) {
+                val localPersons = personDao.getAllPersons()
+                val personPlan = SyncMerger.planPersons(localPersons, persons, pendingIds)
+                if (personPlan.upserts.isNotEmpty()) {
+                    personDao.insertAll(personPlan.upserts)
+                }
+            }
+
+            if (payments.isNotEmpty()) {
+                val localPayments = paymentDao.getAllPayments()
+                val paymentPlan = SyncMerger.planPayments(localPayments, payments, pendingIds)
+                if (paymentPlan.upserts.isNotEmpty()) {
+                    paymentDao.insertAllPaymentRecords(paymentPlan.upserts)
                 }
             }
         }

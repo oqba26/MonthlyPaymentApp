@@ -1,8 +1,8 @@
 {
-  "versionCode": 23,
-  "versionName": "1.2.2",
-  "url": "https://git.mizbanplatform.ir/oqba26/MonthlyPaymentApp/releases/download/v1.2.2/MonthlyPaymentApp-v1.2.2.apk",
-  "releaseNotes": "ارتقای سیستم جستجوی صوتی و هوشمندسازی تطابق اسامی فارسی با تشابه‌های آوایی",
+  "versionCode": 25,
+  "versionName": "1.3.1",
+  "url": "https://git.mizbanplatform.ir/oqba26/MonthlyPaymentApp/releases/download/v1.3.1/MonthlyPaymentApp-v1.3.1.apk",
+  "releaseNotes": "• امکان باز کردن زودهنگام پرداخت ماه جاری از بخش تنظیمات (با اعمال هم‌زمان برای همه اپراتورها)\n• ثبت روش پرداخت (کارتخوان، کارت‌به‌کارت پست‌بانک، سایر کارت‌ها و نقدی) و افزودن مازاد بر تعهد\n• افزودن بخش تراز روزانه و تطبیق خودکار با پیام‌حساب\n• افزودن گزارش دوره‌های وصول و نمایش جمع دریافتی هر دوره\n• بهبود اعلان‌های لحظه‌ای هنگام ثبت پرداخت جدید",
   "isForceUpdate": false,
   "adminOnly": false
 }

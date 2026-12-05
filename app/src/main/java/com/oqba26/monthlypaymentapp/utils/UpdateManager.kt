@@ -1,6 +1,6 @@
-@file:OptIn(InternalSerializationApi::class)
 package com.oqba26.monthlypaymentapp.utils
 
+import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
@@ -19,17 +19,18 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.utils.io.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.InternalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 
+@SuppressLint("UnsafeOptInUsageError")
 @Serializable
 data class UpdateInfo(
     val versionCode: Int,
@@ -100,6 +101,8 @@ class UpdateManager(private val context: Context) {
             if (updateInfo.versionCode > currentVersionCode) {
                 return@withContext updateInfo
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -147,6 +150,8 @@ class UpdateManager(private val context: Context) {
                 emit(DownloadState.Progress(1f))
                 emit(DownloadState.Success(destinationFile))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(DownloadState.Error(e.localizedMessage ?: "خطای ارتباط با سرور"))
         }
@@ -188,8 +193,7 @@ class UpdateManager(private val context: Context) {
         try {
             val downloadManager = (context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager) ?: return
             val query = DownloadManager.Query()
-            val cursor = downloadManager.query(query)
-            if (cursor != null) {
+            downloadManager.query(query)?.use { cursor ->
                 val idIndex = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
                 val titleIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE)
                 val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
@@ -203,21 +207,26 @@ class UpdateManager(private val context: Context) {
                         }
                     }
                 }
-                cursor.close()
             }
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
+    fun close() {
+        client.close()
+    }
+
     private fun isNetworkAvailable(): Boolean {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = connectivityManager.activeNetwork ?: return false
         val activeNetwork = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return when {
-            activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> true
-            activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> true
-            else -> false
-        }
+        return activeNetwork.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            (
+                activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    activeNetwork.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                )
     }
 }

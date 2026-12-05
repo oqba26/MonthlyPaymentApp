@@ -1,21 +1,28 @@
 package com.oqba26.monthlypaymentapp.core
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import android.util.Log
 import com.oqba26.monthlypaymentapp.BuildConfig
 import com.oqba26.monthlypaymentapp.core.manager.BackupManager
+import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinator
+import com.oqba26.monthlypaymentapp.core.service.RealtimeSyncService
+import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
+import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
 import com.oqba26.monthlypaymentapp.data.sync.SyncManager
+import com.oqba26.monthlypaymentapp.utils.getDeviceHardwareId
+import com.oqba26.monthlypaymentapp.utils.getDeviceModelName
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-
-import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
-import com.oqba26.monthlypaymentapp.core.service.RealtimeSyncService
-import kotlinx.coroutines.flow.first
 
 @HiltAndroidApp
 class PaymentApplication : Application() {
@@ -28,13 +35,41 @@ class PaymentApplication : Application() {
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
+    @Inject
+    lateinit var networkRepository: NetworkRepository
+
+    @Inject
+    lateinit var paymentAlertSyncCoordinator: PaymentAlertSyncCoordinator
+
     private val appScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var startedActivities = 0
 
     override fun onCreate() {
         super.onCreate()
+        registerForegroundTracker()
         syncManager.startSync()
         snapshotOnUpgrade()
         setupBackgroundSync()
+    }
+
+    private fun registerForegroundTracker() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivities++
+                paymentAlertSyncCoordinator.isAppInForeground = startedActivities > 0
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                paymentAlertSyncCoordinator.isAppInForeground = startedActivities > 0
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
     }
 
     private fun setupBackgroundSync() {
@@ -43,7 +78,7 @@ class PaymentApplication : Application() {
                 // اطمینان از متوقف شدن سرویس قدیمی و حذف نوتیفیکیشن ثابت
                 RealtimeSyncService.stop(this@PaymentApplication)
 
-                settingsRepository.authTokenFlow.collect { token ->
+                settingsRepository.authTokenFlow.collectLatest { token ->
                     if (token != null) {
                         val isEnabled = settingsRepository.realtimeNotificationsEnabledFlow.first()
                         if (isEnabled) {
@@ -51,8 +86,25 @@ class PaymentApplication : Application() {
                         } else {
                             PaymentSyncWorker.cancel(this@PaymentApplication)
                         }
+
+                        val deviceId = getDeviceHardwareId(this@PaymentApplication)
+                        val deviceName = getDeviceModelName()
+                        val isMaster = settingsRepository.isMasterDeviceFlow.first()
+                        networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
+                        paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
+
+                        networkRepository.getDevicesFlow().collectLatest { devices ->
+                            val myDevice = devices.find { (_, dId) -> dId == deviceId }
+                            if ((myDevice != null) && !settingsRepository.isMasterDeviceFlow.first()) {
+                                settingsRepository.setOperatorMode(!myDevice.isAdmin)
+                                settingsRepository.setAllowOperatorBackup(myDevice.allowBackup)
+                                settingsRepository.setAllowOperatorLogout(myDevice.allowLogout)
+                            }
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("PaymentApplication", "خطا در زمان‌بندی همگام‌سازی پس‌زمینه", e)
             }

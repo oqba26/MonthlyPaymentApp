@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -79,10 +80,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.oqba26.monthlypaymentapp.core.manager.BackupManager
 import com.oqba26.monthlypaymentapp.core.manager.SnapshotInfo
+import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
+import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.PersianDigitsTransformation
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
+import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import com.oqba26.monthlypaymentapp.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
@@ -215,6 +222,15 @@ fun SettingsScreen(onLogout: () -> Unit) {
                 onToggle = { viewModel.toggleRealtimeNotifications(it) }
             )
         }
+
+        val salaryCycleOverrides by viewModel.salaryCycleOverrides.collectAsState()
+        val isUpdatingEarlyOpen by viewModel.isUpdatingEarlyOpen.collectAsState()
+        EarlyCycleOpenSetting(
+            cycleOverrides = salaryCycleOverrides,
+            canControl = (!isOperatorMode || isMasterDevice),
+            isUpdating = isUpdatingEarlyOpen,
+            onToggle = { viewModel.setCurrentMonthEarlyOpen(it) }
+        )
 
         val reminderDay by viewModel.reminderDay.collectAsState()
         ReminderDaySetting(
@@ -1311,6 +1327,119 @@ fun RealtimeNotificationsSetting(
                 checked = enabled,
                 onCheckedChange = onToggle
             )
+        }
+    }
+}
+
+@Composable
+fun EarlyCycleOpenSetting(
+    cycleOverrides: Map<CollectionCycleKey, Long>,
+    canControl: Boolean,
+    isUpdating: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val currentYear = getCurrentShamsiYear()
+    val currentMonth = getCurrentShamsiMonth()
+    val currentDay = getCurrentShamsiDay()
+    val currentKey = CollectionCycleKey(currentYear, currentMonth)
+    val openedAtMillis = cycleOverrides[currentKey]
+    val isAutoOpen = currentDay >= CYCLE_START_DAY
+    val isEarlyOpen = openedAtMillis != null
+    val isCurrentlyOpen = isAutoOpen || isEarlyOpen
+    val monthTitle = "${getPersianMonthName(currentMonth)} ${currentYear.toString().toPersianDigits()}"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isCurrentlyOpen) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EventAvailable,
+                        contentDescription = null,
+                        tint = if (isCurrentlyOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "باز کردن زودهنگام ماه جاری",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Surface(
+                    color = if (isCurrentlyOpen) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isAutoOpen -> "باز (خودکار از ۲۸م)"
+                            isEarlyOpen -> "باز (دستی)"
+                            else -> "بسته (تا ۲۸م)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isCurrentlyOpen) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val description = when {
+                    isAutoOpen -> "پرداخت‌های $monthTitle از روز ۲۸م به‌طور خودکار برای همه دستگاه‌ها باز است."
+                    openedAtMillis != null -> "از ${formatTimestampToPersianDateTime(openedAtMillis)} برای همه دستگاه‌ها باز شده است. با شروع ماه بعد خودکار بسته می‌شود."
+                    canControl -> "در حالت عادی $monthTitle از ۲۸م باز می‌شود. با فعال‌سازی، هم‌اکنون پرداخت و دوره جدید برای شما و اپراتورها باز می‌شود."
+                    else -> "در انتظار روز ۲۸م یا باز شدن توسط مدیر برای $monthTitle."
+                }
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (canControl) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = isCurrentlyOpen,
+                        onCheckedChange = onToggle,
+                        enabled = !isAutoOpen && !isUpdating
+                    )
+                }
+            }
         }
     }
 }

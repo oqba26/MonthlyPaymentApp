@@ -3,6 +3,7 @@ package com.oqba26.monthlypaymentapp.core.manager
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
@@ -16,33 +17,42 @@ import javax.inject.Singleton
 
 @Singleton
 class ExportManager @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context
 ) {
-    fun exportYearlyReport(year: Int, persons: List<Person>, payments: List<PaymentRecord>): Boolean {
+    fun exportYearlyReport(
+        year: Int,
+        persons: List<Person>,
+        payments: List<PaymentRecord>,
+        category: String = "salary",
+    ): Boolean {
         val csvContent = StringBuilder()
+        csvContent.append('\uFEFF')
         csvContent.append("نام,")
         (1..12).forEach { csvContent.append("${getPersianMonthName(it)},") }
         csvContent.append("مجموع\n")
 
-        persons.filter { !it.isArchived }.forEach { person ->
-            csvContent.append("${person.name},")
+        persons.filter { !it.isArchived && it.category == category }.forEach { person ->
+            val safeName = "\"${person.name.replace("\"", "\"\"")}\""
+            csvContent.append("$safeName,")
             var total = 0.0
             (1..12).forEach { month ->
-                val payment = payments.find { it.personId == person.id && it.shamsiMonth == month }
-                if (payment != null) {
-                    csvContent.append("${payment.amount},")
-                    total += payment.amount
+                val monthAmount = payments
+                    .filter { it.personId == person.id && it.shamsiMonth == month && it.category == category }
+                    .sumOf { it.amount }
+                if (monthAmount > 0.0) {
+                    csvContent.append("${monthAmount.toLong()},")
+                    total += monthAmount
                 } else {
                     csvContent.append("-,")
                 }
             }
-            csvContent.append("$total\n")
+            csvContent.append("${total.toLong()}\n")
         }
 
         return try {
-            val fileName = "Report_$year.csv"
+            val fileName = "Report_${category}_$year.csv"
             val file = File(context.cacheDir, fileName)
-            FileOutputStream(file).use { it.write(csvContent.toString().toByteArray()) }
+            FileOutputStream(file).use { it.write(csvContent.toString().toByteArray(Charsets.UTF_8)) }
 
             val uri = FileProvider.getUriForFile(
                 context,
@@ -66,11 +76,13 @@ class ExportManager @Inject constructor(
     }
 
     fun shareReceipt(payment: PaymentRecord, personName: String) {
+        val methodTitle = PaymentMethod.fromCode(payment.paymentMethod).persianTitle
         val message = """
             📜 رسید پرداخت ماهانه
             👤 نام: $personName
             📅 بابت: ${getPersianMonthName(payment.shamsiMonth)} ${payment.shamsiYear.toString().toPersianDigits()}
             💰 مبلغ: ${formatNumberAsPersian(payment.amount)} تومان
+            💳 روش پرداخت: $methodTitle
             📝 توضیحات: ${payment.description ?: "---"}
             ✅ با موفقیت ثبت شد.
         """.trimIndent()

@@ -60,6 +60,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -113,13 +114,18 @@ import com.oqba26.monthlypaymentapp.viewmodel.PersonScreenEvent
 import com.oqba26.monthlypaymentapp.viewmodel.PersonViewModel
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationPersonId = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleNotificationIntent(intent)
         setContent {
             val personViewModel: PersonViewModel = hiltViewModel()
 
@@ -129,16 +135,38 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        MainAppHost(personViewModel)
+                        MainAppHost(
+                            viewModel = personViewModel,
+                            pendingNotificationPersonId = pendingNotificationPersonId,
+                            onNotificationPersonConsumed = { pendingNotificationPersonId.value = null },
+                        )
                     }
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val targetId = intent?.getStringExtra("PERSON_ID")
+        if (!targetId.isNullOrBlank()) {
+            pendingNotificationPersonId.value = targetId
+            intent.removeExtra("PERSON_ID")
+        }
+    }
 }
 
 @Composable
-fun MainAppHost(viewModel: PersonViewModel) {
+fun MainAppHost(
+    viewModel: PersonViewModel,
+    pendingNotificationPersonId: StateFlow<String?>,
+    onNotificationPersonConsumed: () -> Unit,
+) {
     val authViewModel: AuthViewModel = hiltViewModel()
     val contactViewModel: ContactViewModel = hiltViewModel()
     val authState by authViewModel.authState.collectAsState()
@@ -147,6 +175,9 @@ fun MainAppHost(viewModel: PersonViewModel) {
 
     // Update and Permission States
     val updateManager = remember { UpdateManager(context) }
+    DisposableEffect(updateManager) {
+        onDispose { updateManager.close() }
+    }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var isDownloading by remember { mutableStateOf(false) }
@@ -308,25 +339,40 @@ fun MainAppHost(viewModel: PersonViewModel) {
     when (authState) {
         is AuthState.Loading -> LoadingScreen()
         is AuthState.Unauthenticated -> AuthScreen()
-        is AuthState.Authenticated -> AuthenticatedContent(viewModel, contactViewModel)
+        is AuthState.Authenticated -> AuthenticatedContent(
+            viewModel = viewModel,
+            contactViewModel = contactViewModel,
+            pendingNotificationPersonId = pendingNotificationPersonId,
+            onNotificationPersonConsumed = onNotificationPersonConsumed,
+        )
     }
 }
 
 
 @Composable
-fun AuthenticatedContent(viewModel: PersonViewModel, contactViewModel: ContactViewModel) {
+fun AuthenticatedContent(
+    viewModel: PersonViewModel,
+    contactViewModel: ContactViewModel,
+    pendingNotificationPersonId: StateFlow<String?>,
+    onNotificationPersonConsumed: () -> Unit,
+) {
     val navController = rememberNavController()
     var showExitDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val activity = context as? ComponentActivity
+    val targetPersonId by pendingNotificationPersonId.collectAsState()
 
     LaunchedEffect(Unit) {
         RealtimeSyncService.stop(context)
         PaymentSyncWorker.schedule(context)
-        val targetPersonId = activity?.intent?.getStringExtra("PERSON_ID")
-        if (!targetPersonId.isNullOrBlank()) {
-            activity.intent?.removeExtra("PERSON_ID")
-            navController.navigate("person_detail/$targetPersonId")
+    }
+
+    LaunchedEffect(targetPersonId) {
+        val personId = targetPersonId
+        if (!personId.isNullOrBlank()) {
+            navController.navigate("person_detail/$personId") {
+                launchSingleTop = true
+            }
+            onNotificationPersonConsumed()
         }
     }
 

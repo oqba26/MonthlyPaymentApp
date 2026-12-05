@@ -4,18 +4,31 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.oqba26.monthlypaymentapp.core.manager.BackupManager
 import com.oqba26.monthlypaymentapp.core.manager.ExportManager
+import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinator
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
+import com.oqba26.monthlypaymentapp.data.provider.BankProviderStatus
+import com.oqba26.monthlypaymentapp.data.provider.CycleReportCalculator
+import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
+import com.oqba26.monthlypaymentapp.data.provider.DailyReconciliationCalculator
+import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
+import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
+import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReader
 import com.oqba26.monthlypaymentapp.data.remote.VoiceSearchService
 import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
-import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
+import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
+import com.oqba26.monthlypaymentapp.utils.getCurrentCollectionCycle
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
+import com.oqba26.monthlypaymentapp.utils.getDayBoundsMillis
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
+import com.oqba26.monthlypaymentapp.utils.getSalaryTargetYearMonth
+import com.oqba26.monthlypaymentapp.utils.isCurrentSalaryMonthOpen
 import com.oqba26.monthlypaymentapp.utils.isTimestampInCurrentCycle
 import com.oqba26.monthlypaymentapp.utils.matchesPersianSearch
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,10 +59,13 @@ class PersonViewModel @Inject constructor(
     private val exportManager: ExportManager,
     private val backupManager: BackupManager,
     private val voiceSearchService: VoiceSearchService,
+    private val payamHesabReader: PayamHesabReader,
+    private val paymentAlertSyncCoordinator: PaymentAlertSyncCoordinator,
 ) : ViewModel() {
 
     /** فقط یک بار در هر اجرا snapshot قبل از ادغام گرفته می‌شود. */
     private var snapshotTakenThisSession = false
+    private var initialRealtimeSyncDone = false
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -73,6 +89,9 @@ class PersonViewModel @Inject constructor(
 
     val defaultPaymentAmountFlow = settingsRepository.defaultPaymentAmountFlow
     val cardNumbersFlow = settingsRepository.cardNumbersFlow
+    val salaryCycleOverrides: StateFlow<Map<CollectionCycleKey, Long>> =
+        settingsRepository.salaryCycleOverridesFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val _toastMessage = MutableSharedFlow<String>()
     val toastMessage = _toastMessage.asSharedFlow()
@@ -89,6 +108,9 @@ class PersonViewModel @Inject constructor(
     private val _showFinancialReportDialog = MutableStateFlow(false)
     val showFinancialReportDialog: StateFlow<Boolean> = _showFinancialReportDialog.asStateFlow()
 
+    private val _financialReportInitialTab = MutableStateFlow(0)
+    val financialReportInitialTab: StateFlow<Int> = _financialReportInitialTab.asStateFlow()
+
     private val _showAddPersonDialog = MutableStateFlow(false)
     val showAddPersonDialog: StateFlow<Boolean> = _showAddPersonDialog.asStateFlow()
 
@@ -101,6 +123,31 @@ class PersonViewModel @Inject constructor(
     private val _isSelectionMode = MutableStateFlow(false)
     val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
 
+    private val _showDailyReconciliationDialog = MutableStateFlow(false)
+    val showDailyReconciliationDialog: StateFlow<Boolean> = _showDailyReconciliationDialog.asStateFlow()
+
+    private val _bankIncomes = MutableStateFlow<List<PayamHesabIncomeRecord>>(emptyList())
+    private val _bankProviderStatus = MutableStateFlow(BankProviderStatus.IDLE)
+    private val _bankProviderError = MutableStateFlow<String?>(null)
+    private val _bankLastSyncedAt = MutableStateFlow<Long?>(null)
+
+    val dailyReconciliation: StateFlow<DailyBalanceAndReconciliation> = combine(
+        localPersonRepository.getAllPersonsFlow(),
+        localPersonRepository.getAllPaymentsFlow(),
+        _bankIncomes,
+        _bankProviderStatus,
+        combine(_bankProviderError, _bankLastSyncedAt) { err, syncedAt -> err to syncedAt }
+    ) { persons, payments, bankIncomes, status, errorAndTime ->
+        DailyReconciliationCalculator.calculate(
+            persons = persons,
+            payments = payments,
+            bankIncomes = bankIncomes,
+            providerStatus = status,
+            providerError = errorAndTime.first,
+            lastSyncedAt = errorAndTime.second
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DailyBalanceAndReconciliation())
+
     val personDetailState: StateFlow<PersonDetailUiState> = _selectedPersonId
         .flatMapLatest { personId ->
             if (personId == null) {
@@ -111,7 +158,8 @@ class PersonViewModel @Inject constructor(
                     localPersonRepository.getAllPaymentsFlow(),
                     _selectedYear,
                     _currentCategory,
-                ) { persons, allPayments, year, category ->
+                    settingsRepository.salaryCycleOverridesFlow,
+                ) { persons, allPayments, year, category, cycleOverrides ->
                     val person = persons.find { (id) -> id == personId }
                     val personCategory = person?.category ?: category
                     val isMosque = (personCategory == "mosque")
@@ -121,6 +169,12 @@ class PersonViewModel @Inject constructor(
                     val currentYear = getCurrentShamsiYear()
                     val currentMonth = getCurrentShamsiMonth()
                     val currentDay = getCurrentShamsiDay()
+                    val isSalaryCurrentMonthOpen = isCurrentSalaryMonthOpen(
+                        cycleOverrides = cycleOverrides,
+                        currentYear = currentYear,
+                        currentMonth = currentMonth,
+                        currentDay = currentDay
+                    )
                     val monthStates = (1..12).map { month ->
                         val payment = paymentsForPersonInYear.find { it.shamsiMonth == month }
                         
@@ -140,7 +194,7 @@ class PersonViewModel @Inject constructor(
                             isBeforeCommitment -> MonthStatus.NOT_COMMITTED
                             year < currentYear -> MonthStatus.PAST_YEAR
                             year > currentYear -> MonthStatus.FUTURE_YEAR
-                            month > currentMonth || (month == currentMonth && currentDay < CYCLE_START_DAY) -> MonthStatus.FUTURE_MONTH
+                            month > currentMonth || (month == currentMonth && !isSalaryCurrentMonthOpen) -> MonthStatus.FUTURE_MONTH
                             else -> MonthStatus.AVAILABLE
                         }
                         MonthUiModel(month, payment, status)
@@ -152,6 +206,7 @@ class PersonViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PersonDetailUiState())
 
     init {
+        refreshPayamHesabIncomes()
         // ۱. منطق همگام‌سازی شبکه به دیتابیس محلی
         viewModelScope.launch {
             settingsRepository.authTokenFlow.collectLatest { token ->
@@ -173,7 +228,11 @@ class PersonViewModel @Inject constructor(
                                         backupManager.createSnapshot(BackupManager.REASON_BEFORE_SYNC)
                                         snapshotTakenThisSession = true
                                     }
+                                    if (initialRealtimeSyncDone) {
+                                        paymentAlertSyncCoordinator.handleRealtimeServerSnapshot(persons, payments)
+                                    }
                                     localPersonRepository.mergeFromServer(persons, payments)
+                                    initialRealtimeSyncDone = true
                                     true
                                 } else false
                             }.collect { isUpdated ->
@@ -196,14 +255,23 @@ class PersonViewModel @Inject constructor(
                 localPersonRepository.getAllPaymentsFlow(),
                 _searchQuery,
                 _currentCategory,
-                settingsRepository.defaultPaymentAmountFlow
-            ) { persons, allPayments, query, category, defaultPaymentAmount ->
+                combine(
+                    settingsRepository.defaultPaymentAmountFlow,
+                    settingsRepository.salaryCycleOverridesFlow
+                ) { amount, overrides -> amount to overrides }
+            ) { persons, allPayments, query, category, settingsPair ->
+                val (defaultPaymentAmount, cycleOverrides) = settingsPair
                 val currentMonth = getCurrentShamsiMonth()
                 val currentYear = getCurrentShamsiYear()
                 val currentDay = getCurrentShamsiDay()
+                val effectiveOverrides = if (category == "mosque") emptyMap() else cycleOverrides
 
-                val targetMonth = if (currentDay >= CYCLE_START_DAY) currentMonth else if (currentMonth == 1) 12 else currentMonth - 1
-                val targetYear = if (currentDay < CYCLE_START_DAY && currentMonth == 1) currentYear - 1 else currentYear
+                val (targetYear, targetMonth) = getSalaryTargetYearMonth(
+                    cycleOverrides = effectiveOverrides,
+                    currentYear = currentYear,
+                    currentMonth = currentMonth,
+                    currentDay = currentDay
+                )
 
                 val relevantPayments = allPayments.filter {
                     it.shamsiMonth == targetMonth && it.shamsiYear == targetYear && it.category == category
@@ -221,7 +289,10 @@ class PersonViewModel @Inject constructor(
                     val hasPaid = relevantPayments.any { it.personId == person.id }
 
                     val personCyclePayments = categoryPayments.filter {
-                        it.personId == person.id && isTimestampInCurrentCycle(if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp)
+                        it.personId == person.id && isTimestampInCurrentCycle(
+                            rawTimestamp = if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp,
+                            cycleOverrides = effectiveOverrides
+                        )
                     }
                     val latestPayment = personCyclePayments.maxByOrNull { if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp }
                     val lastPaymentTime = latestPayment?.let { if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp }
@@ -231,11 +302,24 @@ class PersonViewModel @Inject constructor(
                         Triple(0, 0.0, emptyList<String>() to emptyList())
                     } else {
                         // Salary logic
-                        val debtEndMonth = if (currentDay >= CYCLE_START_DAY) currentMonth else currentMonth - 1
-                        val debtStartMonth = if (person.startYear == currentYear) person.startMonth else 1
-                        
-                        val unpaid = (debtStartMonth..debtEndMonth).filter { m ->
-                            allPayments.none { it.personId == person.id && it.shamsiYear == currentYear && it.shamsiMonth == m && it.category == category }
+                        val debtYear = targetYear
+                        val debtStartMonth = when {
+                            person.startYear > debtYear -> targetMonth + 1
+                            person.startYear == debtYear -> person.startMonth
+                            else -> 1
+                        }
+
+                        val unpaid = if (debtStartMonth <= targetMonth) {
+                            (debtStartMonth..targetMonth).filter { m ->
+                                allPayments.none {
+                                    it.personId == person.id &&
+                                        it.shamsiYear == debtYear &&
+                                        it.shamsiMonth == m &&
+                                        it.category == category
+                                }
+                            }
+                        } else {
+                            emptyList()
                         }
                         val amountPerMonth = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount
                         Triple(unpaid.size, unpaid.size * amountPerMonth, unpaid.map { getPersianMonthName(it) } to unpaid)
@@ -269,14 +353,26 @@ class PersonViewModel @Inject constructor(
                     )
                 }
 
-                updateDashboard(uiModels.size, relevantPayments, categoryPayments)
-
-                val (rawPaidModels, unpaidModels) = uiModels.partition { it.hasPaidThisMonth }
-                val paidModels = rawPaidModels.sortedByDescending { it.lastPaymentTime ?: 0L }
-
                 // محاسبه گزارشات مالی جامع
                 val personsMap = persons.associateBy { it.id }
                 val totalAllTimeIncome = categoryPayments.sumOf { it.amount }
+                val cycleReportsList = CycleReportCalculator.buildCycleReports(
+                    categoryPayments = categoryPayments,
+                    personsMap = personsMap,
+                    category = category,
+                    cycleOverrides = effectiveOverrides
+                )
+
+                updateDashboard(
+                    totalPersonCount = uiModels.size,
+                    paymentsThisMonth = relevantPayments,
+                    categoryPayments = categoryPayments,
+                    cycleReports = cycleReportsList,
+                    cycleOverrides = effectiveOverrides
+                )
+
+                val (rawPaidModels, unpaidModels) = uiModels.partition { it.hasPaidThisMonth }
+                val paidModels = rawPaidModels.sortedByDescending { it.lastPaymentTime ?: 0L }
 
                 val debtorsList = unpaidModels.filter { it.debtCount > 0 }.map { personModel ->
                     DebtorDetail(
@@ -317,7 +413,8 @@ class PersonViewModel @Inject constructor(
                     totalOverdueDebt = totalOverdueDebt,
                     totalDebtorsCount = debtorsList.size,
                     debtors = debtorsList,
-                    monthlyReports = monthlyReportsList
+                    monthlyReports = monthlyReportsList,
+                    cycleReports = cycleReportsList
                 )
 
                 val filteredPaid = if (query.isBlank()) paidModels else paidModels.filter { matchesPersianSearch(it.name, query) }
@@ -382,8 +479,48 @@ class PersonViewModel @Inject constructor(
     fun onDismissAddPersonDialog() { _showAddPersonDialog.value = false }
     fun onQuickPayClicked(person: PersonUiModel) { _personForPaymentDialog.value = person }
     fun onDismissPaymentDialog() { _personForPaymentDialog.value = null }
-    fun onShowFinancialReport() { _showFinancialReportDialog.value = true }
+    fun onShowFinancialReport(initialTab: Int = 0) {
+        _financialReportInitialTab.value = initialTab
+        _showFinancialReportDialog.value = true
+    }
     fun onDismissFinancialReport() { _showFinancialReportDialog.value = false }
+
+    fun onShowDailyReconciliation() {
+        _showDailyReconciliationDialog.value = true
+        refreshPayamHesabIncomes()
+    }
+
+    fun onDismissDailyReconciliation() {
+        _showDailyReconciliationDialog.value = false
+    }
+
+    fun refreshPayamHesabIncomes() {
+        viewModelScope.launch {
+            _bankProviderStatus.value = BankProviderStatus.LOADING
+            _bankProviderError.value = null
+            val (todayStart, todayEnd) = getDayBoundsMillis()
+            when (val result = payamHesabReader.readIncomes(todayStart, todayEnd)) {
+                is PayamHesabReadResult.Success -> {
+                    _bankIncomes.value = result.records
+                    _bankProviderStatus.value = BankProviderStatus.AVAILABLE
+                    _bankLastSyncedAt.value = System.currentTimeMillis()
+                }
+                is PayamHesabReadResult.NotInstalled -> {
+                    _bankIncomes.value = emptyList()
+                    _bankProviderStatus.value = BankProviderStatus.NOT_INSTALLED
+                }
+                is PayamHesabReadResult.PermissionDenied -> {
+                    _bankIncomes.value = emptyList()
+                    _bankProviderStatus.value = BankProviderStatus.PERMISSION_DENIED
+                }
+                is PayamHesabReadResult.Error -> {
+                    _bankIncomes.value = emptyList()
+                    _bankProviderStatus.value = BankProviderStatus.ERROR
+                    _bankProviderError.value = result.message
+                }
+            }
+        }
+    }
 
     fun onEvent(event: PersonScreenEvent) {
         viewModelScope.launch {
@@ -450,8 +587,16 @@ class PersonViewModel @Inject constructor(
                     val currentMonth = getCurrentShamsiMonth()
                     val currentYear = getCurrentShamsiYear()
                     val isMosque = _currentCategory.value == "mosque"
-                    val targetMonth = if (isMosque) currentMonth else (if (currentDay >= CYCLE_START_DAY) currentMonth else if (currentMonth == 1) 12 else currentMonth - 1)
-                    val targetYear = if (isMosque) currentYear else (if (currentDay < CYCLE_START_DAY && currentMonth == 1) currentYear - 1 else currentYear)
+                    val (targetYear, targetMonth) = if (isMosque) {
+                        currentYear to currentMonth
+                    } else {
+                        getSalaryTargetYearMonth(
+                            cycleOverrides = salaryCycleOverrides.value,
+                            currentYear = currentYear,
+                            currentMonth = currentMonth,
+                            currentDay = currentDay
+                        )
+                    }
                     val category = _currentCategory.value
 
                     val existing = if (!isMosque) {
@@ -461,11 +606,23 @@ class PersonViewModel @Inject constructor(
                     } else null
 
                     if (existing != null) {
-                        val updated = existing.copy(amount = event.amount, description = event.description, timestamp = System.currentTimeMillis())
+                        val updated = existing.copy(
+                            amount = event.amount,
+                            description = event.description,
+                            paymentMethod = event.paymentMethod,
+                            createdAt = existing.createdAt ?: existing.timestamp,
+                            timestamp = System.currentTimeMillis()
+                        )
                         localPersonRepository.insertPaymentLocally(updated)
                     } else {
-                        val record = createPaymentRecord(event.personId, targetMonth, targetYear, event.amount, event.description)
-                            .copy(category = category)
+                        val record = createPaymentRecord(
+                            personId = event.personId,
+                            month = targetMonth,
+                            year = targetYear,
+                            amount = event.amount,
+                            description = event.description,
+                            paymentMethod = event.paymentMethod
+                        ).copy(category = category)
                         localPersonRepository.insertPaymentLocally(record)
                     }
                 }
@@ -491,14 +648,18 @@ class PersonViewModel @Inject constructor(
 
                 is PersonScreenEvent.UpdatePerson -> {
                     val persons = localPersonRepository.getAllPersonsFlow().first()
-                    val finalName = if (event.isAnonymous && event.name.isBlank()) "ناشناس" else event.name
-                    val isDuplicate = !event.isAnonymous && persons.any { it.id != event.personId && it.category == _currentCategory.value && it.name.trim().equals(finalName.trim(), ignoreCase = true) }
-                    
-                    if (isDuplicate) {
-                        _toastMessage.emit("خطا: این نام از قبل وجود دارد.")
-                    } else {
-                        val currentPerson = persons.find { it.id == event.personId }
-                        if (currentPerson != null) {
+                    val currentPerson = persons.find { it.id == event.personId }
+                    if (currentPerson != null) {
+                        val finalName = if (event.isAnonymous && event.name.isBlank()) "ناشناس" else event.name
+                        val isDuplicate = !event.isAnonymous && persons.any {
+                            it.id != event.personId &&
+                                it.category == currentPerson.category &&
+                                it.name.trim().equals(finalName.trim(), ignoreCase = true)
+                        }
+
+                        if (isDuplicate) {
+                            _toastMessage.emit("خطا: این نام از قبل وجود دارد.")
+                        } else {
                             val updatedPerson = currentPerson.copy(
                                 name = finalName,
                                 phoneNumber = event.phoneNumber,
@@ -533,17 +694,35 @@ class PersonViewModel @Inject constructor(
                     } else null
 
                     if (existing != null) {
-                        val updated = existing.copy(amount = event.amount, description = event.description, timestamp = System.currentTimeMillis())
+                        val updated = existing.copy(
+                            amount = event.amount,
+                            description = event.description,
+                            paymentMethod = event.paymentMethod,
+                            createdAt = existing.createdAt ?: existing.timestamp,
+                            timestamp = System.currentTimeMillis()
+                        )
                         localPersonRepository.insertPaymentLocally(updated)
                     } else {
-                        val record = createPaymentRecord(event.personId, event.month, event.year, event.amount, event.description)
-                            .copy(category = category)
+                        val record = createPaymentRecord(
+                            personId = event.personId,
+                            month = event.month,
+                            year = event.year,
+                            amount = event.amount,
+                            description = event.description,
+                            paymentMethod = event.paymentMethod
+                        ).copy(category = category)
                         localPersonRepository.insertPaymentLocally(record)
                     }
                 }
 
                 is PersonScreenEvent.UpdatePayment -> {
-                    val updatedRecord = event.payment.copy(amount = event.newAmount, description = event.newDescription, timestamp = System.currentTimeMillis())
+                    val updatedRecord = event.payment.copy(
+                        amount = event.newAmount,
+                        description = event.newDescription,
+                        paymentMethod = event.newPaymentMethod,
+                        createdAt = event.payment.createdAt ?: event.payment.timestamp,
+                        timestamp = System.currentTimeMillis()
+                    )
                     localPersonRepository.insertPaymentLocally(updatedRecord)
                 }
 
@@ -622,6 +801,8 @@ class PersonViewModel @Inject constructor(
                                 val updated = existing.copy(
                                     amount = event.amount,
                                     description = description,
+                                    paymentMethod = event.paymentMethod,
+                                    createdAt = existing.createdAt ?: existing.timestamp,
                                     timestamp = System.currentTimeMillis()
                                 )
                                 localPersonRepository.insertPaymentLocally(updated)
@@ -631,7 +812,8 @@ class PersonViewModel @Inject constructor(
                                     month = month,
                                     year = event.year,
                                     amount = event.amount,
-                                    description = description
+                                    description = description,
+                                    paymentMethod = event.paymentMethod
                                 ).copy(category = category)
                                 localPersonRepository.insertPaymentLocally(record)
                             }
@@ -665,6 +847,45 @@ class PersonViewModel @Inject constructor(
                     }
                 }
 
+                is PersonScreenEvent.MoveSelected -> {
+                    val selected = _selectedIds.value
+                    if (selected.isEmpty()) return@launch
+                    val currentList = if (event.listType == PersonListType.UNPAID) {
+                        _uiState.value.unpaidPersons
+                    } else {
+                        _uiState.value.paidPersons
+                    }
+                    if (currentList.size < 2) return@launch
+
+                    val mutable = currentList.toMutableList()
+                    var moved = false
+                    if (event.direction < 0) {
+                        for (i in 1 until mutable.size) {
+                            if (mutable[i].id in selected && mutable[i - 1].id !in selected) {
+                                val temp = mutable[i - 1]
+                                mutable[i - 1] = mutable[i]
+                                mutable[i] = temp
+                                moved = true
+                            }
+                        }
+                    } else if (event.direction > 0) {
+                        for (i in mutable.size - 2 downTo 0) {
+                            if (mutable[i].id in selected && mutable[i + 1].id !in selected) {
+                                val temp = mutable[i + 1]
+                                mutable[i + 1] = mutable[i]
+                                mutable[i] = temp
+                                moved = true
+                            }
+                        }
+                    }
+                    if (moved) {
+                        _uiState.update {
+                            if (event.listType == PersonListType.UNPAID) it.copy(unpaidPersons = mutable)
+                            else it.copy(paidPersons = mutable)
+                        }
+                    }
+                }
+
                 PersonScreenEvent.RefreshData -> {
                     _isRefreshing.value = true
                     val success = networkRepository.refresh()
@@ -678,16 +899,16 @@ class PersonViewModel @Inject constructor(
                     }
                     _isRefreshing.value = false
                 }
-                else -> {}
             }
         }
     }
 
     private fun exportYearlyReport(year: Int) {
         viewModelScope.launch {
+            val category = _currentCategory.value
             val persons = localPersonRepository.getAllPersonsFlow().first()
             val payments = localPersonRepository.getAllPaymentsFlow().first().filter { it.shamsiYear == year }
-            if (!exportManager.exportYearlyReport(year, persons, payments)) {
+            if (!exportManager.exportYearlyReport(year, persons, payments, category)) {
                 _toastMessage.emit("خطا در ایجاد گزارش")
             }
         }
@@ -700,20 +921,51 @@ class PersonViewModel @Inject constructor(
     private fun updateDashboard(
         totalPersonCount: Int,
         paymentsThisMonth: List<PaymentRecord>,
-        categoryPayments: List<PaymentRecord>
+        categoryPayments: List<PaymentRecord>,
+        cycleReports: List<CycleFinancialReport>,
+        cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()
     ) {
         val paidCount = paymentsThisMonth.map { it.personId }.distinct().size
         val totalIncome = paymentsThisMonth.sumOf { it.amount }
         val cyclePayments = categoryPayments.filter { payment ->
             val time = if ((payment.createdAt ?: 0L) > 0L) payment.createdAt!! else payment.timestamp
-            isTimestampInCurrentCycle(time)
+            isTimestampInCurrentCycle(time, cycleOverrides = cycleOverrides)
         }
         val totalCycleIncome = cyclePayments.sumOf { it.amount }
+        val prevCycle = getCurrentCollectionCycle(cycleOverrides = cycleOverrides).previous()
+        val prevCycleReport = cycleReports.find {
+            it.startYear == prevCycle.startYear && it.startMonth == prevCycle.startMonth
+        }
         val progress = if (totalPersonCount > 0) paidCount.toFloat() / totalPersonCount.toFloat() else 0f
-        _dashboardData.value = DashboardUiModel(paidCount, totalPersonCount, totalIncome, totalCycleIncome, progress)
+        _dashboardData.value = DashboardUiModel(
+            paidCount = paidCount,
+            totalCount = totalPersonCount,
+            totalIncome = totalIncome,
+            totalCycleIncome = totalCycleIncome,
+            previousCycleIncome = prevCycleReport?.totalAmount ?: 0.0,
+            previousCycleTitle = prevCycle.formatTitle(cycleOverrides),
+            progress = progress
+        )
     }
 
-    private fun createPaymentRecord(personId: String, month: Int, year: Int, amount: Double, description: String): PaymentRecord {
-        return PaymentRecord(personId = personId, amount = amount, shamsiYear = year, shamsiMonth = month, description = description)
+    private fun createPaymentRecord(
+        personId: String,
+        month: Int,
+        year: Int,
+        amount: Double,
+        description: String,
+        paymentMethod: String = PaymentMethod.POS.code
+    ): PaymentRecord {
+        val now = System.currentTimeMillis()
+        return PaymentRecord(
+            personId = personId,
+            amount = amount,
+            shamsiYear = year,
+            shamsiMonth = month,
+            timestamp = now,
+            createdAt = now,
+            description = description,
+            paymentMethod = paymentMethod
+        )
     }
 }

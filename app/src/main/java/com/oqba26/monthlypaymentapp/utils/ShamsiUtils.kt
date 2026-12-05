@@ -3,15 +3,51 @@
 package com.oqba26.monthlypaymentapp.utils
 
 import android.icu.text.SimpleDateFormat
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import saman.zamani.persiandate.PersianDate
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 const val CYCLE_START_DAY = 28
 
+private val cycleOverridesJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+}
+
 fun getCurrentShamsiYear(): Int = PersianDate().shYear
 fun getCurrentShamsiMonth(): Int = PersianDate().shMonth
 fun getCurrentShamsiDay(): Int = PersianDate().shDay
+
+fun getDayBoundsMillis(referenceMillis: Long = System.currentTimeMillis()): Pair<Long, Long> {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = referenceMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val start = cal.timeInMillis
+    cal.add(Calendar.DAY_OF_MONTH, 1)
+    val end = cal.timeInMillis
+    return start to end
+}
+
+fun getYesterdayBoundsMillis(referenceMillis: Long = System.currentTimeMillis()): Pair<Long, Long> {
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = referenceMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = cal.timeInMillis
+    cal.add(Calendar.DAY_OF_MONTH, -1)
+    val yesterdayStart = cal.timeInMillis
+    return yesterdayStart to todayStart
+}
 
 fun formatTimestampToPersianDate(timestamp: Long): String {
     val persianDate = PersianDate(Date(timestamp))
@@ -33,35 +69,172 @@ fun formatTimestampToPersianDateTime(timestamp: Long): String {
     return "$date، ساعت $time"
 }
 
-fun isTimestampInCurrentCycle(rawTimestamp: Long): Boolean {
-    if (rawTimestamp <= 0L) return false
+data class CollectionCycleKey(
+    val startYear: Int,
+    val startMonth: Int
+) : Comparable<CollectionCycleKey> {
+    val endYear: Int
+        get() = if (startMonth == 12) startYear + 1 else startYear
 
-    val timestamp = if (rawTimestamp < 100000000000L) rawTimestamp * 1000L else rawTimestamp
+    val endMonth: Int
+        get() = if (startMonth == 12) 1 else startMonth + 1
 
-    val now = PersianDate()
-    val curYear = now.shYear
-    val curMonth = now.shMonth
-    val curDay = now.shDay
+    fun previous(): CollectionCycleKey =
+        if (startMonth == 1) CollectionCycleKey(startYear - 1, 12)
+        else CollectionCycleKey(startYear, startMonth - 1)
 
-    val (startYear, startMonth) = if (curDay >= CYCLE_START_DAY) {
-        curYear to curMonth
-    } else {
-        if (curMonth == 1) (curYear - 1) to 12 else curYear to (curMonth - 1)
+    fun next(): CollectionCycleKey =
+        if (startMonth == 12) CollectionCycleKey(startYear + 1, 1)
+        else CollectionCycleKey(startYear, startMonth + 1)
+
+    fun toStorageKey(): String = "$startYear-${startMonth.toString().padStart(2, '0')}"
+
+    fun formatTitle(cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()): String {
+        val startOverride = cycleOverrides[this]?.let(::normalizeEpochMillis)?.takeIf { it > 0L }
+        val (sYear, sMonth, sDay) = if (startOverride != null) {
+            val d = PersianDate(Date(startOverride))
+            Triple(d.shYear, d.shMonth, d.shDay)
+        } else {
+            Triple(startYear, startMonth, CYCLE_START_DAY)
+        }
+
+        val nextKey = next()
+        val endOverride = cycleOverrides[nextKey]?.let(::normalizeEpochMillis)?.takeIf { it > 0L }
+        val (eYear, eMonth, eDay) = if (endOverride != null) {
+            val d = PersianDate(Date(endOverride))
+            Triple(d.shYear, d.shMonth, d.shDay)
+        } else {
+            Triple(endYear, endMonth, CYCLE_START_DAY - 1)
+        }
+
+        val startMonthName = getPersianMonthName(sMonth)
+        val endMonthName = getPersianMonthName(eMonth)
+        val startDayStr = sDay.toString().toPersianDigits()
+        val endDayStr = eDay.toString().toPersianDigits()
+        return if (sYear == eYear) {
+            "$startDayStr $startMonthName تا $endDayStr $endMonthName ${eYear.toString().toPersianDigits()}"
+        } else {
+            "$startDayStr $startMonthName ${sYear.toString().toPersianDigits()} تا $endDayStr $endMonthName ${eYear.toString().toPersianDigits()}"
+        }
     }
 
-    val (endYear, endMonth) = if (startMonth == 12) {
-        (startYear + 1) to 1
-    } else {
-        startYear to (startMonth + 1)
+    override fun compareTo(other: CollectionCycleKey): Int {
+        val yearCmp = startYear.compareTo(other.startYear)
+        return if (yearCmp != 0) yearCmp else startMonth.compareTo(other.startMonth)
     }
+}
 
-    val recordDate = PersianDate(Date(timestamp))
+fun parseCollectionCycleKeyOrNull(raw: String): CollectionCycleKey? {
+    val parts = raw.trim().split("-")
+    if (parts.size != 2) return null
+    val year = parts[0].toIntOrNull() ?: return null
+    val month = parts[1].toIntOrNull() ?: return null
+    if (year !in 1300..1600 || month !in 1..12) return null
+    return CollectionCycleKey(year, month)
+}
+
+fun encodeCycleOverrides(overrides: Map<CollectionCycleKey, Long>): String {
+    if (overrides.isEmpty()) return "{}"
+    val rawMap = overrides.entries
+        .sortedBy { it.key }
+        .associate { (key, value) -> key.toStorageKey() to normalizeEpochMillis(value) }
+    return cycleOverridesJson.encodeToString(rawMap)
+}
+
+fun decodeCycleOverrides(raw: String): Map<CollectionCycleKey, Long> {
+    if (raw.isBlank()) return emptyMap()
+    return try {
+        val parsed = cycleOverridesJson.decodeFromString<Map<String, Long>>(raw)
+        parsed.mapNotNull { (keyStr, ts) ->
+            val key = parseCollectionCycleKeyOrNull(keyStr) ?: return@mapNotNull null
+            val millis = normalizeEpochMillis(ts)
+            if (millis <= 0L) null else key to millis
+        }.toMap()
+    } catch (_: Exception) {
+        emptyMap()
+    }
+}
+
+fun isCurrentSalaryMonthOpen(
+    cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap(),
+    currentYear: Int = getCurrentShamsiYear(),
+    currentMonth: Int = getCurrentShamsiMonth(),
+    currentDay: Int = getCurrentShamsiDay(),
+): Boolean {
+    return currentDay >= CYCLE_START_DAY ||
+        cycleOverrides.containsKey(CollectionCycleKey(currentYear, currentMonth))
+}
+
+fun getSalaryTargetYearMonth(
+    cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap(),
+    currentYear: Int = getCurrentShamsiYear(),
+    currentMonth: Int = getCurrentShamsiMonth(),
+    currentDay: Int = getCurrentShamsiDay(),
+): Pair<Int, Int> {
+    val isOpen = isCurrentSalaryMonthOpen(
+        cycleOverrides = cycleOverrides,
+        currentYear = currentYear,
+        currentMonth = currentMonth,
+        currentDay = currentDay,
+    )
+    return if (isOpen) {
+        currentYear to currentMonth
+    } else if (currentMonth == 1) {
+        (currentYear - 1) to 12
+    } else {
+        currentYear to (currentMonth - 1)
+    }
+}
+
+fun normalizeEpochMillis(rawTimestamp: Long): Long {
+    if (rawTimestamp <= 0L) return 0L
+    return if (rawTimestamp < 100_000_000_000L) rawTimestamp * 1000L else rawTimestamp
+}
+
+fun getCollectionCycleForTimestamp(
+    rawTimestamp: Long,
+    cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()
+): CollectionCycleKey? {
+    val millis = normalizeEpochMillis(rawTimestamp)
+    if (millis <= 0L) return null
+
+    val recordDate = PersianDate(Date(millis))
     val rYear = recordDate.shYear
     val rMonth = recordDate.shMonth
     val rDay = recordDate.shDay
 
-    val isFirstHalf = (rYear == startYear) && (rMonth == startMonth) && (rDay >= CYCLE_START_DAY)
-    val isSecondHalf = (rYear == endYear) && (rMonth == endMonth) && (rDay < CYCLE_START_DAY)
+    val currentMonthKey = CollectionCycleKey(rYear, rMonth)
+    if (rDay >= CYCLE_START_DAY) {
+        val nextKey = currentMonthKey.next()
+        val nextOverride = cycleOverrides[nextKey]?.let(::normalizeEpochMillis)?.takeIf { it > 0L }
+        return if (nextOverride != null && millis >= nextOverride) {
+            nextKey
+        } else {
+            currentMonthKey
+        }
+    }
 
-    return isFirstHalf || isSecondHalf
+    val currentOverride = cycleOverrides[currentMonthKey]?.let(::normalizeEpochMillis)?.takeIf { it > 0L }
+    if (currentOverride != null && millis >= currentOverride) {
+        return currentMonthKey
+    }
+
+    return currentMonthKey.previous()
+}
+
+fun getCurrentCollectionCycle(
+    referenceMillis: Long = System.currentTimeMillis(),
+    cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()
+): CollectionCycleKey {
+    return getCollectionCycleForTimestamp(referenceMillis, cycleOverrides)
+        ?: CollectionCycleKey(getCurrentShamsiYear(), getCurrentShamsiMonth())
+}
+
+fun isTimestampInCurrentCycle(
+    rawTimestamp: Long,
+    referenceMillis: Long = System.currentTimeMillis(),
+    cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()
+): Boolean {
+    val recordCycle = getCollectionCycleForTimestamp(rawTimestamp, cycleOverrides) ?: return false
+    return recordCycle == getCurrentCollectionCycle(referenceMillis, cycleOverrides)
 }

@@ -1,0 +1,684 @@
+package com.oqba26.monthlypaymentapp.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.oqba26.monthlypaymentapp.data.provider.BankProviderStatus
+import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
+import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
+import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
+import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDate
+import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianTime
+import com.oqba26.monthlypaymentapp.utils.toPersianDigits
+import kotlin.math.abs
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DailyReconciliationDialog(
+    data: DailyBalanceAndReconciliation,
+    onRefreshBank: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var manualPosInput by remember { mutableStateOf("") }
+    var showYesterdayPosList by remember { mutableStateOf(false) }
+    var showShaparakItems by remember { mutableStateOf(false) }
+    var showCardToCardItems by remember { mutableStateOf(false) }
+    var showAccountDepositItems by remember { mutableStateOf(false) }
+
+    val manualPosAmount = manualPosInput.toDoubleOrNull()
+    val manualDiff = data.manualPosDiff(manualPosAmount)
+
+    Dialog(onDismissRequest = onDismiss) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    // Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "تراز روزانه و مغایرت‌گیری",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "امروز ${formatTimestampToPersianDate(System.currentTimeMillis())} • فقط حقوق ماهانه",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onRefreshBank,
+                            enabled = data.providerStatus != BankProviderStatus.LOADING
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "بروزرسانی از پیام‌حساب")
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "بستن")
+                        }
+                    }
+
+                    if (data.providerStatus == BankProviderStatus.LOADING) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // 1. خلاصه امروز اپ به تفکیک روش پرداخت
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "جمع پرداختی‌های امروز (${data.todayCount.toString().toPersianDigits()} مورد)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${formatNumberAsPersian(data.todayTotal)} تومان",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    maxItemsInEachRow = 2
+                                ) {
+                                    MethodStatChip(
+                                        title = "کارتخوان",
+                                        amount = data.todayPosTotal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MethodStatChip(
+                                        title = "کارت پست‌بانک",
+                                        amount = data.todayCardPostBankTotal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MethodStatChip(
+                                        title = "کارت سایر",
+                                        amount = data.todayCardOtherTotal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MethodStatChip(
+                                        title = "نقدی",
+                                        amount = data.todayCashTotal,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. وضعیت اتصال و مغایرت‌گیری با پیام‌حساب
+                        when (data.providerStatus) {
+                            BankProviderStatus.NOT_INSTALLED -> {
+                                StatusBanner(
+                                    text = "برنامه «حسابداری پیامک بانکی» (PayamHesab) روی این دستگاه نصب نیست؛ امکان مغایرت‌گیری خودکار با بانک وجود ندارد."
+                                )
+                            }
+                            BankProviderStatus.PERMISSION_DENIED -> {
+                                StatusBanner(
+                                    text = "دسترسی امن به اطلاعات پیام‌حساب تأیید نشد (امضای دو برنامه باید یکسان باشد)."
+                                )
+                            }
+                            BankProviderStatus.ERROR -> {
+                                StatusBanner(
+                                    text = data.providerError ?: "خطا در خواندن اطلاعات پیام‌حساب"
+                                )
+                            }
+                            BankProviderStatus.AVAILABLE, BankProviderStatus.LOADING, BankProviderStatus.IDLE -> {
+                                // الف) شاپرک امروز در برابر کارتخوان دیروز
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "مغایرت‌گیری شاپرک (تسویه پوز دیروز)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        ComparisonRow("واریز پایا/ساتنا شاپرک امروز (پست‌بانک):", data.todayShaparakTotal)
+                                        ComparisonRow("کارتخوان دیروز حقوق در برنامه:", data.yesterdayPosTotal)
+                                        if (data.yesterdayMosquePosTotal > 0) {
+                                            ComparisonRow("کارتخوان دیروز مسجد در برنامه:", data.yesterdayMosquePosTotal)
+                                            ComparisonRow("جمع کل کارتخوان دیروز (مشترک):", data.yesterdayCombinedPosTotal)
+                                        }
+
+                                        ReconciliationStatusBadge(
+                                            isBalanced = data.isShaparakBalanced,
+                                            diff = data.shaparakVsYesterdayPosDiff,
+                                            balancedText = "✅ تراز دقیق",
+                                            positiveDiffHint = "واریز شاپرک بانک بیشتر است",
+                                            negativeDiffHint = "کارتخوان دیروز برنامه بیشتر است"
+                                        )
+
+                                        if (data.todayShaparakItems.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { showShaparakItems = !showShaparakItems },
+                                                modifier = Modifier.align(Alignment.Start)
+                                            ) {
+                                                Text(
+                                                    if (showShaparakItems) "بستن ریز واریز شاپرک بانک"
+                                                    else "مشاهده ریز واریز شاپرک بانک (${data.todayShaparakItems.size.toString().toPersianDigits()})"
+                                                )
+                                            }
+                                            if (showShaparakItems) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    data.todayShaparakItems.forEach { rec ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "• ${rec.title.ifBlank { "واریز شاپرک" }} (${formatTimestampToPersianTime(rec.timestamp)})",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = "${formatNumberAsPersian(rec.amountToman)} ت",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (data.yesterdayPosPayments.isNotEmpty() || data.yesterdayMosquePosPayments.isNotEmpty()) {
+                                            val totalYestCount = data.yesterdayPosPayments.size + data.yesterdayMosquePosPayments.size
+                                            TextButton(
+                                                onClick = { showYesterdayPosList = !showYesterdayPosList },
+                                                modifier = Modifier.align(Alignment.Start)
+                                            ) {
+                                                Text(
+                                                    if (showYesterdayPosList) "بستن لیست کارتخوان دیروز"
+                                                    else "مشاهده ریز کارتخوان دیروز (${totalYestCount.toString().toPersianDigits()})"
+                                                )
+                                            }
+                                            if (showYesterdayPosList) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    data.yesterdayPosPayments.forEach { entry ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "• ${entry.personName} (${formatTimestampToPersianTime(entry.timestamp)})",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = "${formatNumberAsPersian(entry.amount)} ت",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                    data.yesterdayMosquePosPayments.forEach { entry ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "• [مسجد] ${entry.personName} (${formatTimestampToPersianTime(entry.timestamp)})",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = "${formatNumberAsPersian(entry.amount)} ت",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // ب) کارت‌به‌کارت امروز پست‌بانک
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "مغایرت‌گیری کارت‌به‌کارت امروز",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        ComparisonRow("واریز به کارت امروز (پست‌بانک):", data.todayCardToCardBankTotal)
+                                        ComparisonRow("کارت‌به‌کارت پست‌بانک حقوق (اپ):", data.todayCardPostBankTotal)
+                                        if (data.todayMosqueCardPostBankTotal > 0) {
+                                            ComparisonRow("کارت‌به‌کارت پست‌بانک مسجد (اپ):", data.todayMosqueCardPostBankTotal)
+                                        }
+                                        if (data.todayCardOtherTotal > 0) {
+                                            ComparisonRow("کارت‌به‌کارت سایر (محض اطلاع):", data.todayCardOtherTotal)
+                                        }
+                                        if (data.todayAccountDepositTotal > 0) {
+                                            ComparisonRow("سایر واریزی‌های حساب امروز پست‌بانک:", data.todayAccountDepositTotal)
+                                        }
+
+                                        ReconciliationStatusBadge(
+                                            isBalanced = data.isCardToCardBalanced,
+                                            diff = data.cardToCardBankVsAppDiff,
+                                            balancedText = "✅ تراز دقیق",
+                                            positiveDiffHint = "واریز کارت بانکی بیشتر است",
+                                            negativeDiffHint = "ثبت‌شده در برنامه بیشتر است"
+                                        )
+
+                                        if (data.todayCardToCardBankItems.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { showCardToCardItems = !showCardToCardItems },
+                                                modifier = Modifier.align(Alignment.Start)
+                                            ) {
+                                                Text(
+                                                    if (showCardToCardItems) "بستن ریز کارت‌به‌کارت بانک"
+                                                    else "مشاهده ریز کارت‌به‌کارت بانک (${data.todayCardToCardBankItems.size.toString().toPersianDigits()})"
+                                                )
+                                            }
+                                            if (showCardToCardItems) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    data.todayCardToCardBankItems.forEach { rec ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "• ${rec.title.ifBlank { "واریز به کارت" }} (${formatTimestampToPersianTime(rec.timestamp)})",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = "${formatNumberAsPersian(rec.amountToman)} ت",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (data.todayAccountDepositItems.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { showAccountDepositItems = !showAccountDepositItems },
+                                                modifier = Modifier.align(Alignment.Start)
+                                            ) {
+                                                Text(
+                                                    if (showAccountDepositItems) "بستن ریز واریز به حساب"
+                                                    else "مشاهده ریز واریز به حساب (${data.todayAccountDepositItems.size.toString().toPersianDigits()})"
+                                                )
+                                            }
+                                            if (showAccountDepositItems) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    data.todayAccountDepositItems.forEach { rec ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "• ${rec.title.ifBlank { "واریز به حساب" }} (${formatTimestampToPersianTime(rec.timestamp)})",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = "${formatNumberAsPersian(rec.amountToman)} ت",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. کنترل شبانه جمع دستگاه کارتخوان
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "کنترل شبانه دستگاه کارتخوان",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                OutlinedTextField(
+                                    value = manualPosInput,
+                                    onValueChange = { value ->
+                                        val digits = value.filter { it.isDigit() || it in '\u0660'..'\u0669' || it in '\u06f0'..'\u06f9' }
+                                        manualPosInput = digits.map {
+                                            when (it) {
+                                                in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
+                                                in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()
+                                                else -> it
+                                            }
+                                        }.joinToString("")
+                                    },
+                                    label = { Text("جمع تسویه دستگاه کارتخوان امروز (تومان)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    visualTransformation = PersianNumberVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                if (manualDiff != null) {
+                                    ReconciliationStatusBadge(
+                                        isBalanced = abs(manualDiff) < 0.5,
+                                        diff = manualDiff,
+                                        balancedText = "✅ کارتخوان امروز تراز دقیق دارد",
+                                        positiveDiffHint = "جمع دستگاه پوز بیشتر است",
+                                        negativeDiffHint = "جمع کارتخوان برنامه بیشتر است"
+                                    )
+                                } else {
+                                    val posLabel = if (data.todayMosquePosTotal > 0) {
+                                        "جمع کارتخوان امروز: ${formatNumberAsPersian(data.todayPosTotal)} حقوق + ${formatNumberAsPersian(data.todayMosquePosTotal)} مسجد = ${formatNumberAsPersian(data.todayCombinedPosTotal)} تومان"
+                                    } else {
+                                        "جمع کارتخوان ثبت‌شده امروز در برنامه: ${formatNumberAsPersian(data.todayPosTotal)} تومان"
+                                    }
+                                    Text(
+                                        text = posLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // 4. لیست پرداختی‌های امروز
+                        if (data.todayPayments.isNotEmpty()) {
+                            HorizontalDivider()
+                            Text(
+                                text = "پرداختی‌های ثبت‌شده امروز",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                data.todayPayments.forEach { entry ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.personName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = "${formatNumberAsPersian(entry.amount)} ت",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("بستن")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MethodStatChip(
+    title: String,
+    amount: Double,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${formatNumberAsPersian(amount)} ت",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ComparisonRow(label: String, amount: Double) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "${formatNumberAsPersian(amount)} تومان",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun ReconciliationStatusBadge(
+    isBalanced: Boolean,
+    diff: Double,
+    balancedText: String,
+    positiveDiffHint: String,
+    negativeDiffHint: String
+) {
+    val bgColor = if (isBalanced) {
+        Color(0xFF1B5E20).copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val fgColor = if (isBalanced) {
+        Color(0xFF1B5E20)
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    val message = if (isBalanced) {
+        balancedText
+    } else {
+        val absDiffText = formatNumberAsPersian(abs(diff))
+        val hint = if (diff > 0) positiveDiffHint else negativeDiffHint
+        "⚠️ $absDiffText تومان مغایرت ($hint)"
+    }
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isBalanced) Icons.Default.CheckCircle else Icons.Default.Warning,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = fgColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusBanner(
+    text: String
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}

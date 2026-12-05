@@ -22,11 +22,16 @@ class BootReceiver : BroadcastReceiver() {
         if ((intent.action == Intent.ACTION_BOOT_COMPLETED) ||
             (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED)
         ) {
+            val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
-                val token = settingsRepository.authTokenFlow.first()
-                val isEnabled = settingsRepository.realtimeNotificationsEnabledFlow.first()
-                if ((token != null) && isEnabled) {
-                    PaymentSyncWorker.schedule(context)
+                try {
+                    val token = settingsRepository.authTokenFlow.first()
+                    val isEnabled = settingsRepository.realtimeNotificationsEnabledFlow.first()
+                    if ((token != null) && isEnabled) {
+                        PaymentSyncWorker.schedule(context)
+                    }
+                } finally {
+                    pendingResult.finish()
                 }
             }
         }

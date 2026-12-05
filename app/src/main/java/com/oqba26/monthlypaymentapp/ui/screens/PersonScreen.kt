@@ -23,9 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.ExperimentalMaterialApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
@@ -34,6 +38,7 @@ import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,11 +46,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,15 +68,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
+import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
 import com.oqba26.monthlypaymentapp.ui.components.*
-import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
+import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDate
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
+import com.oqba26.monthlypaymentapp.utils.getSalaryTargetYearMonth
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
+import com.oqba26.monthlypaymentapp.viewmodel.CycleFinancialReport
 import com.oqba26.monthlypaymentapp.viewmodel.DashboardUiModel
 import com.oqba26.monthlypaymentapp.viewmodel.FinancialReportData
 import com.oqba26.monthlypaymentapp.viewmodel.PersonListType
@@ -94,6 +104,7 @@ fun PersonScreen(
     val dashboardData by viewModel.dashboardData.collectAsState()
     val financialReportData by viewModel.financialReportData.collectAsState()
     val showFinancialReportDialog by viewModel.showFinancialReportDialog.collectAsState()
+    val financialReportInitialTab by viewModel.financialReportInitialTab.collectAsState()
     val defaultPaymentAmount by viewModel.defaultPaymentAmountFlow.collectAsState(initial = 0.0)
     val cardNumbers by viewModel.cardNumbersFlow.collectAsState(initial = emptyList())
     val personForPaymentDialog by viewModel.personForPaymentDialog.collectAsState()
@@ -107,6 +118,8 @@ fun PersonScreen(
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
     val currentCategory by viewModel.currentCategory.collectAsState()
+    val dailyReconciliation by viewModel.dailyReconciliation.collectAsState()
+    val showDailyReconciliationDialog by viewModel.showDailyReconciliationDialog.collectAsState()
 
     LaunchedEffect(uiState.unpaidPersons, uiState.paidPersons) {
         val allPersons = uiState.unpaidPersons + uiState.paidPersons
@@ -164,7 +177,10 @@ fun PersonScreen(
                 DashboardCard(
                     data = dashboardData,
                     financialReportData = financialReportData,
-                    isMosqueCategory = (currentCategory == "mosque")
+                    isMosqueCategory = (currentCategory == "mosque"),
+                    dailyReconciliation = dailyReconciliation,
+                    onOpenDailyReconciliation = { viewModel.onShowDailyReconciliation() },
+                    onOpenCycleReports = { viewModel.onShowFinancialReport(initialTab = 1) }
                 )
 
                 AppSearchBar(
@@ -283,10 +299,19 @@ fun PersonScreen(
     // Dialogs
     personForPaymentDialog?.let { person ->
         val currentCategory by viewModel.currentCategory.collectAsState()
+        val salaryCycleOverrides by viewModel.salaryCycleOverrides.collectAsState()
         val isMosque = currentCategory == "mosque"
         val currentDay = getCurrentShamsiDay()
         val currentMonth = getCurrentShamsiMonth()
-        val targetMonth = if (isMosque) currentMonth else (if (currentDay >= CYCLE_START_DAY) currentMonth else if (currentMonth == 1) 12 else currentMonth - 1)
+        val targetMonth = if (isMosque) {
+            currentMonth
+        } else {
+            getSalaryTargetYearMonth(
+                cycleOverrides = salaryCycleOverrides,
+                currentMonth = currentMonth,
+                currentDay = currentDay
+            ).second
+        }
 
         val monthName = getPersianMonthName(targetMonth)
         val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
@@ -300,12 +325,21 @@ fun PersonScreen(
             "پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
         }
 
+        val commitment = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount
         AddPaymentDialog(
             personName = person.name,
-            defaultAmount = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount,
+            defaultAmount = commitment,
+            commitmentAmount = if (isMosque) 0.0 else commitment,
             initialDescription = initialDesc,
-            onConfirm = { amount, description ->
-                viewModel.onEvent(PersonScreenEvent.AddQuickPayment(person.id, amount, description))
+            onConfirm = { amount, description, paymentMethod ->
+                viewModel.onEvent(
+                    PersonScreenEvent.AddQuickPayment(
+                        personId = person.id,
+                        amount = amount,
+                        description = description,
+                        paymentMethod = paymentMethod
+                    )
+                )
                 viewModel.onDismissPaymentDialog()
             },
             onDismiss = { viewModel.onDismissPaymentDialog() }
@@ -364,13 +398,14 @@ fun PersonScreen(
         BulkPaymentDialog(
             availableMonths = person.unpaidMonths,
             defaultAmount = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount,
-            onConfirm = { selected: List<Int>, amount: Double ->
+            onConfirm = { selected: List<Int>, amount: Double, paymentMethod: String ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddBulkPayments(
                         personId = person.id,
                         months = selected,
                         year = getCurrentShamsiYear(),
-                        amount = amount
+                        amount = amount,
+                        paymentMethod = paymentMethod
                     )
                 )
                 personForBulkPayment = null
@@ -393,7 +428,16 @@ fun PersonScreen(
     if (showFinancialReportDialog) {
         FinancialReportDialog(
             data = financialReportData,
+            initialTab = financialReportInitialTab,
             onDismiss = { viewModel.onDismissFinancialReport() }
+        )
+    }
+
+    if (showDailyReconciliationDialog && currentCategory != "mosque") {
+        DailyReconciliationDialog(
+            data = dailyReconciliation,
+            onRefreshBank = { viewModel.refreshPayamHesabIncomes() },
+            onDismiss = { viewModel.onDismissDailyReconciliation() }
         )
     }
 
@@ -428,7 +472,10 @@ fun PersonScreen(
 fun DashboardCard(
     data: DashboardUiModel,
     financialReportData: FinancialReportData,
-    isMosqueCategory: Boolean = false
+    isMosqueCategory: Boolean = false,
+    dailyReconciliation: DailyBalanceAndReconciliation = DailyBalanceAndReconciliation(),
+    onOpenDailyReconciliation: () -> Unit = {},
+    onOpenCycleReports: () -> Unit = {}
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = data.progress,
@@ -473,17 +520,46 @@ fun DashboardCard(
                 Text("${formatNumberAsPersian(data.totalIncome)} تومان", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onOpenCycleReports() }
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = if (isMosqueCategory) "کمک‌های جمع‌آوری شده دوره جاری" else "حقوق جمع‌آوری شده دوره جاری",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text("${formatNumberAsPersian(data.totalCycleIncome)} تومان", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isMosqueCategory) "کمک‌های جمع‌آوری شده دوره جاری" else "حقوق جمع‌آوری شده دوره جاری",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("${formatNumberAsPersian(data.totalCycleIncome)} تومان", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = "سوابق دوره‌های وصول",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                if (data.previousCycleTitle.isNotEmpty()) {
+                    Text(
+                        text = "دوره قبل (${data.previousCycleTitle}): ${formatNumberAsPersian(data.previousCycleIncome)} تومان • لمس برای کل دوره‌ها",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (financialReportData.totalOverdueDebt > 0 || financialReportData.debtors.isNotEmpty()) {
@@ -508,6 +584,67 @@ fun DashboardCard(
                     )
                 }
             }
+
+            if (!isMosqueCategory) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDailyReconciliation() }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "تراز امروز: ${formatNumberAsPersian(dailyReconciliation.todayTotal)} تومان (${dailyReconciliation.todayCount.toString().toPersianDigits()} مورد)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            val bankHint = when {
+                                dailyReconciliation.hasBankMismatch -> {
+                                    val parts = buildList {
+                                        if (!dailyReconciliation.isShaparakBalanced) {
+                                            add("شاپرک: ${formatNumberAsPersian(kotlin.math.abs(dailyReconciliation.shaparakVsYesterdayPosDiff))} ت")
+                                        }
+                                        if (!dailyReconciliation.isCardToCardBalanced) {
+                                            add("کارت‌به‌کارت: ${formatNumberAsPersian(kotlin.math.abs(dailyReconciliation.cardToCardBankVsAppDiff))} ت")
+                                        }
+                                    }
+                                    "⚠️ مغایرت با پیام‌حساب (${parts.joinToString(" • ")})"
+                                }
+                                else -> "لمس برای تراز روزانه"
+                            }
+                            Text(
+                                text = bankHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (dailyReconciliation.hasBankMismatch) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        TextButton(onClick = onOpenDailyReconciliation) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("تراز روزانه", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -515,8 +652,11 @@ fun DashboardCard(
 @Composable
 fun FinancialReportDialog(
     data: FinancialReportData,
+    initialTab: Int = 0,
     onDismiss: () -> Unit
 ) {
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+
     Dialog(onDismissRequest = onDismiss) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Card(
@@ -547,7 +687,41 @@ fun FinancialReportDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            label = {
+                                Text(
+                                    text = "بر اساس ماه تعهد",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            label = {
+                                Text(
+                                    text = "دوره‌های وصول",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth(),
@@ -580,96 +754,28 @@ fun FinancialReportDialog(
                             }
                         }
 
-                        if (data.debtors.isNotEmpty()) {
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f))
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        if (selectedTab == 0) {
+                            if (data.debtors.isNotEmpty()) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f))
                                     ) {
-                                        Text(
-                                            text = "لیست بدهکاران (${data.totalDebtorsCount.toString().toPersianDigits()} نفر):",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                        val debtorNamesText = data.debtors.joinToString("، ") { 
-                                            "${it.personName} (${formatNumberAsPersian(it.totalDebtAmount)})" 
-                                        }
-                                        Text(
-                                            text = debtorNamesText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        item {
-                            Column {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                Text(
-                                    text = "تفکیک درآمد ماهانه ماه‌های گذشته",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
-
-                        if (data.monthlyReports.isEmpty()) {
-                            item {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("هیچ دریافتی تا کنون ثبت نشده است.", style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        } else {
-                            items(data.monthlyReports) { report ->
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Text(
-                                                text = "${report.monthName} ${report.year.toString().toPersianDigits()}",
+                                                text = "لیست بدهکاران (${data.totalDebtorsCount.toString().toPersianDigits()} نفر):",
                                                 style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.error
                                             )
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                shape = MaterialTheme.shapes.small
-                                            ) {
-                                                Text(
-                                                    text = "${formatNumberAsPersian(report.totalAmount)} تومان (${report.paymentCount.toString().toPersianDigits()} پرداخت)",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
+                                            val debtorNamesText = data.debtors.joinToString("، ") {
+                                                "${it.personName} (${formatNumberAsPersian(it.totalDebtAmount)})"
                                             }
-                                        }
-
-                                        if (report.payerNames.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(2.dp))
                                             Text(
-                                                text = "پرداخت‌کنندگان: ${report.payerNames.joinToString("، ")}",
+                                                text = debtorNamesText,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -677,6 +783,244 @@ fun FinancialReportDialog(
                                     }
                                 }
                             }
+
+                            item {
+                                Column {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        text = "تفکیک درآمد ماهانه ماه‌های گذشته",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                            }
+
+                            if (data.monthlyReports.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("هیچ دریافتی تا کنون ثبت نشده است.", style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            } else {
+                                items(data.monthlyReports) { report ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${report.monthName} ${report.year.toString().toPersianDigits()}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = MaterialTheme.shapes.small
+                                                ) {
+                                                    Text(
+                                                        text = "${formatNumberAsPersian(report.totalAmount)} تومان (${report.paymentCount.toString().toPersianDigits()} پرداخت)",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            if (report.payerNames.isNotEmpty()) {
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = "پرداخت‌کنندگان: ${report.payerNames.joinToString("، ")}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                    Text(
+                                        text = "جمع واقعی دریافتی هر دوره",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "بر اساس تاریخ ثبت دریافتی (به‌طور پیش‌فرض ۲۸م تا ۲۷م، یا از زمان باز شدن دستی)، بدون در نظر گرفتن اینکه پرداخت بابت کدام ماه بوده است.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            if (data.cycleReports.isEmpty()) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("هیچ دریافتی تا کنون ثبت نشده است.", style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = data.cycleReports,
+                                    key = { "${it.startYear}-${it.startMonth}" }
+                                ) { cycle ->
+                                    CycleReportCard(cycle = cycle)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CycleReportCard(cycle: CycleFinancialReport) {
+    var expanded by remember(cycle.startYear, cycle.startMonth) { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded },
+        colors = CardDefaults.cardColors(
+            containerColor = if (cycle.isCurrentCycle) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = cycle.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (cycle.isCurrentCycle) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "جاری",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "بستن جزئیات" else "نمایش جزئیات",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${cycle.paymentCount.toString().toPersianDigits()} دریافتی ثبت‌شده",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = "${formatNumberAsPersian(cycle.totalAmount)} تومان",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            val methodParts = buildList {
+                if (cycle.posTotal > 0) add("کارتخوان: ${formatNumberAsPersian(cycle.posTotal)}")
+                if (cycle.cardPostBankTotal > 0) add("کارت پست‌بانک: ${formatNumberAsPersian(cycle.cardPostBankTotal)}")
+                if (cycle.cardOtherTotal > 0) add("کارت سایر: ${formatNumberAsPersian(cycle.cardOtherTotal)}")
+                if (cycle.cashTotal > 0) add("نقدی: ${formatNumberAsPersian(cycle.cashTotal)}")
+            }
+            if (methodParts.isNotEmpty()) {
+                Text(
+                    text = methodParts.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (expanded && cycle.details.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    cycle.details.forEach { detail ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = detail.personName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "بابت ${detail.targetMonthName} ${detail.targetYear.toString().toPersianDigits()} • ${detail.paymentMethod.shortTitle} • ${formatTimestampToPersianDate(detail.timestampMillis)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${formatNumberAsPersian(detail.amount)} ت",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

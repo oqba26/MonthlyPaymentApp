@@ -17,9 +17,11 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Key store files
+# Key store & Firebase admin credentials
 *.jks
 *.keystore
+*-firebase-adminsdk-*.json
+firebase-service-account.json
 
 # Assistant Artifacts
 .artifacts/

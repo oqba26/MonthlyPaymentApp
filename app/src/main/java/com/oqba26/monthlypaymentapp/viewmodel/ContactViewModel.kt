@@ -8,11 +8,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.oqba26.monthlypaymentapp.core.manager.SmsManager
-import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
+import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
+import com.oqba26.monthlypaymentapp.utils.areNamesSimilar
 import com.oqba26.monthlypaymentapp.utils.normalizePhoneNumber
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class ContactUiState(
@@ -35,7 +38,7 @@ data class ContactUiState(
 @HiltViewModel
 class ContactViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val networkRepository: NetworkRepository,
+    private val localPersonRepository: LocalPersonRepository,
     private val settingsRepository: SettingsRepository,
     private val smsManager: SmsManager
 ) : ViewModel() {
@@ -77,25 +80,29 @@ class ContactViewModel @Inject constructor(
 
     fun processNextBulkSms() {
         val state = _uiState.value
-        if (state.currentBulkIndex in state.bulkSmsQueue.indices) {
-            val person = state.bulkSmsQueue[state.currentBulkIndex]
+        var index = state.currentBulkIndex
+        while (index in state.bulkSmsQueue.indices) {
+            val person = state.bulkSmsQueue[index]
             val intent = smsManager.getSmsIntent(person, state.selectedCardForBulk)
             if (intent != null) {
-                // We still need to start the activity. Since we have application context in manager, it uses FLAG_ACTIVITY_NEW_TASK.
                 smsManager.sendSmsReminder(person, state.selectedCardForBulk)
-                _uiState.update { it.copy(currentBulkIndex = it.currentBulkIndex + 1) }
-            } else {
-                skipBulkSms()
-                processNextBulkSms()
+                val nextIndex = index + 1
+                if (nextIndex >= state.bulkSmsQueue.size) {
+                    cancelBulkSms()
+                    viewModelScope.launch { _toastMessage.emit("ارسال گروهی به پایان رسید.") }
+                } else {
+                    _uiState.update { it.copy(currentBulkIndex = nextIndex) }
+                }
+                return
             }
-        } else {
-            cancelBulkSms()
-            viewModelScope.launch { _toastMessage.emit("ارسال گروهی به پایان رسید.") }
+            index++
         }
+        cancelBulkSms()
+        viewModelScope.launch { _toastMessage.emit("ارسال گروهی به پایان رسید.") }
     }
 
     fun skipBulkSms() {
-        _uiState.update { 
+        _uiState.update {
             val nextIndex = it.currentBulkIndex + 1
             if (nextIndex >= it.bulkSmsQueue.size) {
                 it.copy(bulkSmsQueue = emptyList(), currentBulkIndex = -1)
@@ -114,76 +121,70 @@ class ContactViewModel @Inject constructor(
 
         viewModelScope.launch {
             val ignoredIds = settingsRepository.ignoredContactSuggestionsFlow.first()
-            val personsWithoutPhone = persons.filter { 
-                it.phoneNumber.isNullOrBlank() && !ignoredIds.contains(it.id) 
+            val personsWithoutPhone = persons.filter {
+                !it.isAnonymous && it.phoneNumber.isNullOrBlank() && !ignoredIds.contains(it.id)
             }
-            
+
             if (personsWithoutPhone.isEmpty()) {
                 _uiState.update { it.copy(contactSuggestions = emptyList()) }
                 return@launch
             }
 
-            val suggestions = mutableListOf<ContactSuggestion>()
-            personsWithoutPhone.forEach { person ->
-                val matches = findSimilarContacts(person.name)
-                if (matches.isNotEmpty()) {
-                    suggestions.add(ContactSuggestion(person.id, person.name, matches))
-                }
+            val allContacts = withContext(Dispatchers.IO) { readAllDeviceContacts() }
+            val suggestions = personsWithoutPhone.mapNotNull { person ->
+                val matches = allContacts
+                    .filter { areNamesSimilar(person.name, it.nameInContacts) }
+                    .distinctBy { it.phoneNumber }
+                if (matches.isNotEmpty()) ContactSuggestion(person.id, person.name, matches) else null
             }
             _uiState.update { it.copy(contactSuggestions = suggestions) }
         }
     }
 
     fun findSimilarContacts(name: String): List<ContactMatch> {
-        val matches = mutableListOf<ContactMatch>()
+        return readAllDeviceContacts()
+            .filter { areNamesSimilar(name, it.nameInContacts) }
+            .distinctBy { it.phoneNumber }
+    }
+
+    private fun readAllDeviceContacts(): List<ContactMatch> {
+        val contacts = mutableListOf<ContactMatch>()
         val contentResolver = context.contentResolver
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
-        
+
         contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
             val nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
             val numberIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-            
+
             while (cursor.moveToNext()) {
                 if ((nameIndex != -1) && (numberIndex != -1)) {
                     val contactName = cursor.getString(nameIndex) ?: ""
                     val rawNumber = cursor.getString(numberIndex) ?: ""
-                    
-                    if (com.oqba26.monthlypaymentapp.utils.areNamesSimilar(name, contactName)) {
-                        matches.add(ContactMatch(contactName, rawNumber.normalizePhoneNumber()))
+                    if (rawNumber.isNotBlank()) {
+                        contacts.add(ContactMatch(contactName, rawNumber.normalizePhoneNumber()))
                     }
                 }
             }
         }
-        return matches.distinctBy { it.phoneNumber }
+        return contacts
     }
 
     fun confirmContactSuggestion(personId: String, personName: String, phoneNumber: String) {
         viewModelScope.launch {
-            // دریافت اطلاعات فعلی شخص برای حفظ مقادیر دیگر
-            val currentPerson = networkRepository.getPersonsFlow().first().find { it.id == personId }
-            val commitment = currentPerson?.monthlyCommitment ?: 0.0
-            val startMonth = currentPerson?.startMonth ?: 1
-            val startYear = currentPerson?.startYear ?: 1403
-            
-            val statusCode = networkRepository.updatePerson(
-                personId, 
-                personName, 
-                phoneNumber, 
-                commitment,
-                startMonth,
-                startYear
-            )
-            if (statusCode == 200) {
-                networkRepository.refresh()
-                _uiState.update { state ->
-                    state.copy(contactSuggestions = state.contactSuggestions.filter { it.personId != personId })
-                }
-            } else if (statusCode == 409) {
-                _toastMessage.emit("خطا: این نام از قبل وجود دارد.")
+            val currentPerson = localPersonRepository.getPersonById(personId)
+            if (currentPerson != null) {
+                val updated = currentPerson.copy(
+                    name = currentPerson.name.ifBlank { personName.trim() },
+                    phoneNumber = phoneNumber.trim(),
+                )
+                localPersonRepository.updatePersonLocally(updated)
+            }
+            _uiState.update { state ->
+                state.copy(contactSuggestions = state.contactSuggestions.filter { it.personId != personId })
             }
         }
     }

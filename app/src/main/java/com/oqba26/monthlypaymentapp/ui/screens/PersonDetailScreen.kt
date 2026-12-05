@@ -68,6 +68,7 @@ import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
 import com.oqba26.monthlypaymentapp.viewmodel.ContactViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.utils.PersianDigitsTransformation
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
@@ -95,6 +96,7 @@ fun PersonDetailScreen(
 
     val detailState by viewModel.personDetailState.collectAsState()
     val defaultPaymentAmount by viewModel.defaultPaymentAmountFlow.collectAsState(initial = 0.0)
+    val isMosque = detailState.person?.category == "mosque"
 
     var expandedMonth by remember { mutableStateOf<Int?>(null) }
     var editingPayment by remember { mutableStateOf<PaymentRecord?>(null) }
@@ -124,7 +126,6 @@ fun PersonDetailScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            val isMosque = detailState.person?.category == "mosque"
             LazyColumn(modifier = Modifier.fillMaxSize().padding(bottom = 8.dp)) {
                 items(detailState.monthStates) { monthModel ->
                     MonthListItem(
@@ -147,11 +148,17 @@ fun PersonDetailScreen(
         }
     }
 
+    val personCommitment = if ((detailState.person?.monthlyCommitment ?: 0.0) > 0) {
+        detailState.person!!.monthlyCommitment
+    } else defaultPaymentAmount
+    val effectiveCommitmentForSurplus = if (isMosque) 0.0 else personCommitment
+
     editingPayment?.let { payment ->
         EditPaymentDialog(
             paymentRecord = payment,
-            onConfirm = { amount, desc ->
-                viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc))
+            commitmentAmount = effectiveCommitmentForSurplus,
+            onConfirm = { amount, desc, paymentMethod ->
+                viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc, paymentMethod))
                 editingPayment = null
             },
             onDelete = {
@@ -171,8 +178,7 @@ fun PersonDetailScreen(
     addingPaymentMonth?.let { month ->
         val monthName = getPersianMonthName(month)
         val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
-        
-        val isMosque = detailState.person?.category == "mosque"
+
         val isCurrentMonth = (month == getCurrentShamsiMonth()) && (detailState.selectedYear == getCurrentShamsiYear())
         val initialDesc = if (isMosque) {
             "پرداخت کمک به مسجد در تاریخ $currentDateTime ثبت شد."
@@ -184,18 +190,18 @@ fun PersonDetailScreen(
 
         AddPaymentDialog(
             personName = detailState.person?.name ?: "",
-            defaultAmount = if ((detailState.person?.monthlyCommitment ?: 0.0) > 0) 
-                detailState.person!!.monthlyCommitment 
-            else defaultPaymentAmount,
+            defaultAmount = personCommitment,
+            commitmentAmount = effectiveCommitmentForSurplus,
             initialDescription = initialDesc,
-            onConfirm = { amount, description ->
+            onConfirm = { amount, description, paymentMethod ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddPaymentForMonth(
                         personId = personId,
                         month = month,
                         year = detailState.selectedYear,
                         amount = amount,
-                        description = description
+                        description = description,
+                        paymentMethod = paymentMethod
                     )
                 )
                 addingPaymentMonth = null
@@ -205,7 +211,6 @@ fun PersonDetailScreen(
     }
 
     if (editingPerson) {
-        val currentCategory by viewModel.currentCategory.collectAsState()
         UpdatePersonDialog(
             initialName = detailState.person?.name ?: "",
             initialPhone = detailState.person?.phoneNumber,
@@ -213,7 +218,7 @@ fun PersonDetailScreen(
             initialStartMonth = detailState.person?.startMonth ?: 1,
             initialStartYear = detailState.person?.startYear ?: getCurrentShamsiYear(),
             initialIsAnonymous = detailState.person?.isAnonymous ?: false,
-            isMosqueCategory = currentCategory == "mosque",
+            isMosqueCategory = isMosque,
             onConfirm = { name, phone, commitment, month, year, isAnon ->
                 viewModel.onEvent(PersonScreenEvent.UpdatePerson(personId, name, phone, commitment, month, year, isAnon))
                 editingPerson = false
@@ -659,7 +664,11 @@ fun MonthListItem(
                     )
                     if ((month.status == MonthStatus.PAID) && (month.payment != null)) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = "${formatNumberAsPersian(month.payment.amount)} ت", style = MaterialTheme.typography.bodyMedium)
+                        val methodShort = PaymentMethod.fromCode(month.payment.paymentMethod).shortTitle
+                        Text(
+                            text = "${formatNumberAsPersian(month.payment.amount)} ت • $methodShort",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
                 if ((month.status == MonthStatus.PAID) || (month.status == MonthStatus.AVAILABLE)) {

@@ -17,11 +17,11 @@ import com.oqba26.monthlypaymentapp.data.model.SyncQueue
  * `INSTANCE` دستی هم اینجا بود — دو مسیر ساخت یعنی ریسک دو اتصال جدا به یک فایل دیتابیس.
  *
  * از نسخه ۱۸، `exportSchema = true` است و اسکیما در `app/schemas/` ذخیره می‌شود.
- * مهاجرت‌ها در [Migrations.kt] هستند.
+ * مهاجرت‌ها در `Migrations.kt` هستند.
  */
 @Database(
     entities = [Person::class, PaymentRecord::class, SyncQueue::class],
-    version = 18,
+    version = 19,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

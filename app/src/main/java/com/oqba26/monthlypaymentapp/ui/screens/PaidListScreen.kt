@@ -132,13 +132,14 @@ fun PaidListScreen(
             BulkPaymentDialog(
                 availableMonths = person.unpaidMonths,
                 defaultAmount = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount,
-                onConfirm = { selected: List<Int>, amount: Double ->
+                onConfirm = { selected: List<Int>, amount: Double, paymentMethod: String ->
                     viewModel.onEvent(
                         PersonScreenEvent.AddBulkPayments(
                             personId = person.id,
                             months = selected,
                             year = com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear(),
-                            amount = amount
+                            amount = amount,
+                            paymentMethod = paymentMethod
                         )
                     )
                     personForBulkPayment.value = null

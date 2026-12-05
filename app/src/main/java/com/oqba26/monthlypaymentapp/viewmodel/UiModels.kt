@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.viewmodel
 
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 
@@ -106,7 +107,8 @@ sealed class PersonScreenEvent {
     data class AddQuickPayment(
         val personId: String,
         val amount: Double,
-        val description: String
+        val description: String,
+        val paymentMethod: String = PaymentMethod.POS.code
     ) : PersonScreenEvent()
 
     data class SelectPerson(val personId: String) : PersonScreenEvent()
@@ -116,13 +118,15 @@ sealed class PersonScreenEvent {
         val month: Int,
         val year: Int,
         val amount: Double,
-        val description: String
+        val description: String,
+        val paymentMethod: String = PaymentMethod.POS.code
     ) : PersonScreenEvent()
 
     data class UpdatePayment(
         val payment: PaymentRecord,
         val newAmount: Double,
-        val newDescription: String
+        val newDescription: String,
+        val newPaymentMethod: String = payment.paymentMethod
     ) : PersonScreenEvent()
 
     data class DeletePayment(val payment: PaymentRecord) : PersonScreenEvent()
@@ -130,7 +134,8 @@ sealed class PersonScreenEvent {
         val personId: String,
         val months: List<Int>,
         val year: Int,
-        val amount: Double
+        val amount: Double,
+        val paymentMethod: String = PaymentMethod.POS.code
     ) : PersonScreenEvent()
     data class ExportYearlyReport(val year: Int) : PersonScreenEvent()
 
@@ -146,6 +151,8 @@ data class DashboardUiModel(
     val totalCount: Int = 0,
     val totalIncome: Double = 0.0,
     val totalCycleIncome: Double = 0.0,
+    val previousCycleIncome: Double = 0.0,
+    val previousCycleTitle: String = "",
     val progress: Float = 0f
 )
 
@@ -156,6 +163,30 @@ data class MonthlyFinancialReport(
     val totalAmount: Double,
     val paymentCount: Int,
     val payerNames: List<String>
+)
+
+data class CyclePaymentDetail(
+    val paymentId: String,
+    val personName: String,
+    val amount: Double,
+    val targetMonthName: String,
+    val targetYear: Int,
+    val paymentMethod: PaymentMethod,
+    val timestampMillis: Long
+)
+
+data class CycleFinancialReport(
+    val startYear: Int,
+    val startMonth: Int,
+    val title: String,
+    val isCurrentCycle: Boolean,
+    val totalAmount: Double,
+    val paymentCount: Int,
+    val posTotal: Double,
+    val cardPostBankTotal: Double,
+    val cardOtherTotal: Double,
+    val cashTotal: Double,
+    val details: List<CyclePaymentDetail>
 )
 
 data class DebtorDetail(
@@ -171,5 +202,6 @@ data class FinancialReportData(
     val totalOverdueDebt: Double = 0.0,
     val totalDebtorsCount: Int = 0,
     val debtors: List<DebtorDetail> = emptyList(),
-    val monthlyReports: List<MonthlyFinancialReport> = emptyList()
+    val monthlyReports: List<MonthlyFinancialReport> = emptyList(),
+    val cycleReports: List<CycleFinancialReport> = emptyList()
 )

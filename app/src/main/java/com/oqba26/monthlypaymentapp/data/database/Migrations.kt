@@ -29,5 +29,15 @@ val MIGRATION_17_18 = object : Migration(17, 18) {
     }
 }
 
+/**
+ * ۱۸ → ۱۹: ستون روش پرداخت (`paymentMethod`) با مقدار پیش‌فرض `'pos'` به جدول `payments` اضافه می‌شود.
+ * تمامی رکوردهای قبلی بدون تغییر باقی می‌مانند.
+ */
+val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE payments ADD COLUMN paymentMethod TEXT NOT NULL DEFAULT 'pos'")
+    }
+}
+
 /** همه‌ی مهاجرت‌های شناخته‌شده — به `Room.databaseBuilder(...).addMigrations(*ALL_MIGRATIONS)` داده می‌شود. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19)

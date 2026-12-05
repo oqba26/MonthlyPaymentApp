@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
+import com.oqba26.monthlypaymentapp.utils.encodeCycleOverrides
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -35,6 +38,7 @@ class SettingsRepository(context: Context) {
         val ALLOW_OPERATOR_BACKUP = booleanPreferencesKey("allow_operator_backup")
         val ALLOW_OPERATOR_LOGOUT = booleanPreferencesKey("allow_operator_logout")
         val REALTIME_NOTIFICATIONS_ENABLED = booleanPreferencesKey("realtime_notifications_enabled")
+        val SALARY_CYCLE_OVERRIDES = stringPreferencesKey("salary_cycle_overrides")
 
         /** آخرین versionCodeی که با آن اجرا شده — مبنای تشخیص ارتقای نسخه برای گرفتن snapshot. */
         val LAST_RUN_VERSION_CODE = intPreferencesKey("last_run_version_code")
@@ -188,5 +192,13 @@ class SettingsRepository(context: Context) {
 
     suspend fun setRealtimeNotificationsEnabled(enabled: Boolean) {
         dataStore.edit { it[REALTIME_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    val salaryCycleOverridesFlow: Flow<Map<CollectionCycleKey, Long>> = dataStore.data.map {
+        decodeCycleOverrides(it[SALARY_CYCLE_OVERRIDES] ?: "")
+    }
+
+    suspend fun saveSalaryCycleOverrides(overrides: Map<CollectionCycleKey, Long>) {
+        dataStore.edit { it[SALARY_CYCLE_OVERRIDES] = encodeCycleOverrides(overrides) }
     }
 }

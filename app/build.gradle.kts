@@ -10,6 +10,7 @@ plugins {
     alias(libs.plugins.google.devtools.ksp)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -30,8 +31,8 @@ android {
         applicationId = "com.oqba26.monthlypaymentapp"
         minSdk = 25
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.2.2"
+        versionCode = 25
+        versionName = "1.3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
@@ -50,7 +51,7 @@ android {
         create("release") {
             val storeFileProp = getProp("RELEASE_STORE_FILE")
             if (storeFileProp != null) {
-                storeFile = file(storeFileProp)
+                storeFile = rootProject.file(storeFileProp).takeIf { it.exists() } ?: file(storeFileProp)
                 storePassword = getProp("RELEASE_STORE_PASSWORD")
                 keyAlias = getProp("RELEASE_KEY_ALIAS")
                 keyPassword = getProp("RELEASE_KEY_PASSWORD")
@@ -145,6 +146,10 @@ dependencies {
 
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)
+
+    // Firebase Cloud Messaging
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
 
     // Utility
     implementation(project(":PersianDate"))

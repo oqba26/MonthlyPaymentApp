@@ -25,7 +25,7 @@ interface PersonDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(persons: List<Person>)
 
-    @Query("UPDATE persons SET isArchived = :isArchived WHERE id = :personId")
+    @Query("UPDATE persons SET isArchived = :isArchived, needsSync = 1 WHERE id = :personId")
     suspend fun updateArchivedStatus(personId: String, isArchived: Boolean)
 
     @Query("UPDATE persons SET displayOrder = :displayOrder WHERE id = :personId")

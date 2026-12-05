@@ -10,7 +10,14 @@ import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
 import android.content.Context
+import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinator
 import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
+import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
+import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
+import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
+import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -33,6 +40,7 @@ class SettingsViewModel @Inject constructor(
     private val localPersonRepository: LocalPersonRepository,
     private val backupManager: BackupManager,
     private val networkRepository: NetworkRepository,
+    private val paymentAlertSyncCoordinator: PaymentAlertSyncCoordinator,
     @param:ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -70,6 +78,54 @@ class SettingsViewModel @Inject constructor(
     val realtimeNotificationsEnabled: StateFlow<Boolean> = settingsRepository.realtimeNotificationsEnabledFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = true)
 
+    val salaryCycleOverrides: StateFlow<Map<CollectionCycleKey, Long>> = settingsRepository.salaryCycleOverridesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = emptyMap())
+
+    private val _isUpdatingEarlyOpen = MutableStateFlow(false)
+    val isUpdatingEarlyOpen: StateFlow<Boolean> = _isUpdatingEarlyOpen.asStateFlow()
+
+    fun setCurrentMonthEarlyOpen(enabled: Boolean) {
+        if (_isUpdatingEarlyOpen.value) return
+        viewModelScope.launch {
+            val currentDay = getCurrentShamsiDay()
+            if (currentDay >= CYCLE_START_DAY) {
+                _toastMessage.emit("ماه جاری از روز ۲۸م به صورت خودکار باز است.")
+                return@launch
+            }
+
+            val currentYear = getCurrentShamsiYear()
+            val currentMonth = getCurrentShamsiMonth()
+            val currentKey = CollectionCycleKey(currentYear, currentMonth)
+            val currentOverrides = settingsRepository.salaryCycleOverridesFlow.first()
+            val updatedOverrides = if (enabled) {
+                if (currentOverrides.containsKey(currentKey)) {
+                    currentOverrides
+                } else {
+                    currentOverrides + (currentKey to System.currentTimeMillis())
+                }
+            } else {
+                currentOverrides - currentKey
+            }
+
+            _isUpdatingEarlyOpen.value = true
+            try {
+                val synced = networkRepository.saveSalaryCycleOverrides(updatedOverrides)
+                if (synced) {
+                    settingsRepository.saveSalaryCycleOverrides(updatedOverrides)
+                    val monthName = getPersianMonthName(currentMonth)
+                    _toastMessage.emit(
+                        if (enabled) "پرداخت و دوره ماه $monthName برای همه دستگاه‌ها باز شد"
+                        else "باز شدن زودهنگام ماه $monthName بسته شد (باز شدن خودکار در ۲۸م)"
+                    )
+                } else {
+                    _toastMessage.emit("خطا در ثبت روی سرور؛ لطفاً اتصال اینترنت را بررسی کنید.")
+                }
+            } finally {
+                _isUpdatingEarlyOpen.value = false
+            }
+        }
+    }
+
     fun toggleRealtimeNotifications(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.setRealtimeNotificationsEnabled(enabled)
@@ -78,6 +134,7 @@ class SettingsViewModel @Inject constructor(
             } else {
                 PaymentSyncWorker.cancel(context)
             }
+            paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
         }
     }
 
@@ -97,6 +154,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val isMaster = settingsRepository.isMasterDeviceFlow.first()
             networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
+            paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
 
             // همگام‌سازی زنده با رکوردهای سرور
             networkRepository.getDevicesFlow().collectLatest { devices ->
@@ -121,6 +179,7 @@ class SettingsViewModel @Inject constructor(
                 settingsRepository.setMasterDevice(isMaster = true, currentDeviceId)
                 settingsRepository.setOperatorMode(false)
                 networkRepository.registerOrUpdateCurrentDevice(currentDeviceId, currentDeviceName, isMaster = true)
+                paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
                 _toastMessage.emit("این دستگاه به عنوان دستگاه مدیر ارشد تأیید و فعال شد")
             } else {
                 _toastMessage.emit("رمز ارشد (Master Key) نادرست است")

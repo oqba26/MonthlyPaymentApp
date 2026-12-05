@@ -1,15 +1,14 @@
-@file:OptIn(InternalSerializationApi::class)
-
 package com.oqba26.monthlypaymentapp.data.model
 
+import android.annotation.SuppressLint
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import kotlinx.serialization.InternalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import java.util.UUID
 
+@SuppressLint("UnsafeOptInUsageError")
 @Serializable
 @Entity(tableName = "payments")
 data class PaymentRecord(
@@ -31,6 +30,8 @@ data class PaymentRecord(
     @SerialName("createdAt") val createdAt: Long? = null,
 
     @SerialName("category") val category: String = "salary",
+
+    @SerialName("paymentMethod") val paymentMethod: String = PaymentMethod.POS.code,
 
     @Transient
     val needsSync: Boolean = false
