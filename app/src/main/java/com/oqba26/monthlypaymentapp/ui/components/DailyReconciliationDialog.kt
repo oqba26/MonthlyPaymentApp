@@ -1,16 +1,20 @@
 package com.oqba26.monthlypaymentapp.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -19,10 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,19 +45,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.oqba26.monthlypaymentapp.data.provider.BankProviderStatus
 import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
+import com.oqba26.monthlypaymentapp.data.provider.DailyPaymentEntry
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDate
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianTime
+import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import kotlin.math.abs
 
@@ -72,20 +81,28 @@ fun DailyReconciliationDialog(
 
     val manualPosAmount = manualPosInput.toDoubleOrNull()
     val manualDiff = data.manualPosDiff(manualPosAmount)
+    val todayPersonGroups = remember(data.todayPayments) { groupDailyPaymentsByPerson(data.todayPayments) }
+    val yesterdayPosPersonGroups = remember(data.yesterdayPosPayments) { groupDailyPaymentsByPerson(data.yesterdayPosPayments) }
+    val yesterdayMosquePosPersonGroups = remember(data.yesterdayMosquePosPayments) { groupDailyPaymentsByPerson(data.yesterdayMosquePosPayments) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 680.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     // Header
                     Row(
@@ -136,7 +153,7 @@ fun DailyReconciliationDialog(
 
                     Column(
                         modifier = Modifier
-                            .weight(1f, fill = false)
+                            .weight(1f)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -291,42 +308,20 @@ fun DailyReconciliationDialog(
                                                 )
                                             }
                                             if (showYesterdayPosList) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    data.yesterdayPosPayments.forEach { entry ->
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = "• ${entry.personName} (${formatTimestampToPersianTime(entry.timestamp)})",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                            Text(
-                                                                text = "${formatNumberAsPersian(entry.amount)} ت",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                fontWeight = FontWeight.Bold
-                                                            )
-                                                        }
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    yesterdayPosPersonGroups.forEach { group ->
+                                                        DailyCompactGroupRow(
+                                                            group = group,
+                                                            prefix = "",
+                                                            accentColor = MaterialTheme.colorScheme.onSurface
+                                                        )
                                                     }
-                                                    data.yesterdayMosquePosPayments.forEach { entry ->
-                                                        Row(
-                                                            modifier = Modifier.fillMaxWidth(),
-                                                            horizontalArrangement = Arrangement.SpaceBetween
-                                                        ) {
-                                                            Text(
-                                                                text = "• [مسجد] ${entry.personName} (${formatTimestampToPersianTime(entry.timestamp)})",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                            Text(
-                                                                text = "${formatNumberAsPersian(entry.amount)} ت",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = MaterialTheme.colorScheme.primary
-                                                            )
-                                                        }
+                                                    yesterdayMosquePosPersonGroups.forEach { group ->
+                                                        DailyCompactGroupRow(
+                                                            group = group,
+                                                            prefix = "[مسجد] ",
+                                                            accentColor = MaterialTheme.colorScheme.primary
+                                                        )
                                                     }
                                                 }
                                             }
@@ -497,47 +492,21 @@ fun DailyReconciliationDialog(
                         }
 
                         // 4. لیست پرداختی‌های امروز
-                        if (data.todayPayments.isNotEmpty()) {
+                        if (todayPersonGroups.isNotEmpty()) {
                             HorizontalDivider()
+                            val headerSuffix = if (todayPersonGroups.size != data.todayPayments.size) {
+                                " (${data.todayPayments.size.toString().toPersianDigits()} مورد • ${todayPersonGroups.size.toString().toPersianDigits()} نفر)"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "پرداختی‌های ثبت‌شده امروز",
+                                text = "پرداختی‌های ثبت‌شده امروز$headerSuffix",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                data.todayPayments.forEach { entry ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = entry.personName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Text(
-                                                    text = "${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Text(
-                                                text = "${formatNumberAsPersian(entry.amount)} ت",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
+                                todayPersonGroups.forEach { group ->
+                                    DailyPersonGroupCard(group = group)
                                 }
                             }
                         }
@@ -549,6 +518,306 @@ fun DailyReconciliationDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("بستن")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class DailyPersonGroup(
+    val personKey: String,
+    val personName: String,
+    val totalAmount: Double,
+    val latestTimestamp: Long,
+    val payments: List<DailyPaymentEntry>
+)
+
+private fun groupDailyPaymentsByPerson(entries: List<DailyPaymentEntry>): List<DailyPersonGroup> {
+    return entries
+        .groupBy { it.personId.ifBlank { it.personName } }
+        .entries
+        .map { (key, personPayments) ->
+            val sorted = personPayments.sortedWith(
+                compareByDescending<DailyPaymentEntry> { it.timestamp }
+                    .thenByDescending { it.shamsiYear }
+                    .thenByDescending { it.shamsiMonth }
+            )
+            DailyPersonGroup(
+                personKey = key,
+                personName = sorted.first().personName,
+                totalAmount = sorted.sumOf { it.amount },
+                latestTimestamp = sorted.maxOf { it.timestamp },
+                payments = sorted
+            )
+        }
+        .sortedByDescending { it.latestTimestamp }
+}
+
+private fun formatDailyGroupSummary(payments: List<DailyPaymentEntry>): String {
+    val distinctYears = payments.map { it.shamsiYear }.distinct()
+    val monthsPart = if (distinctYears.size == 1) {
+        val monthNames = payments.map { getPersianMonthName(it.shamsiMonth) }.distinct()
+        "بابت ${monthNames.joinToString("، ")} ${distinctYears.first().toString().toPersianDigits()}"
+    } else {
+        val monthYearLabels = payments.map {
+            "${getPersianMonthName(it.shamsiMonth)} ${it.shamsiYear.toString().toPersianDigits()}"
+        }.distinct()
+        "بابت ${monthYearLabels.joinToString("، ")}"
+    }
+    val methodsPart = payments.map { it.paymentMethod.shortTitle }.distinct().joinToString("، ")
+    val distinctTimes = payments.map { formatTimestampToPersianTime(it.timestamp) }.distinct()
+    val timePart = distinctTimes.firstOrNull().orEmpty()
+    return listOf(monthsPart, methodsPart, timePart).filter { it.isNotBlank() }.joinToString(" • ")
+}
+
+@Composable
+private fun DailyPersonGroupCard(group: DailyPersonGroup) {
+    if (group.payments.size <= 1) {
+        val entry = group.payments.firstOrNull() ?: return
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.personName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "${formatNumberAsPersian(entry.amount)} ت",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        return
+    }
+
+    var expanded by remember(group.personKey) { mutableStateOf(false) }
+    val summaryText = remember(group.payments) { formatDailyGroupSummary(group.payments) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { expanded = !expanded }
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = group.personName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "${group.payments.size.toString().toPersianDigits()} مورد",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${formatNumberAsPersian(group.totalAmount)} ت",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "بستن جزئیات" else "نمایش جزئیات",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        group.payments.forEachIndexed { idx, entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${formatNumberAsPersian(entry.amount)} ت",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (idx < group.payments.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyCompactGroupRow(
+    group: DailyPersonGroup,
+    prefix: String,
+    accentColor: Color
+) {
+    if (group.payments.size <= 1) {
+        val entry = group.payments.firstOrNull() ?: return
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "• $prefix${entry.personName} (${formatTimestampToPersianTime(entry.timestamp)})",
+                style = MaterialTheme.typography.bodySmall,
+                color = accentColor,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "${formatNumberAsPersian(entry.amount)} ت",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+        }
+        return
+    }
+
+    var expanded by remember(prefix, group.personKey) { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "• $prefix${group.personName} (${group.payments.size.toString().toPersianDigits()} مورد)",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "${formatNumberAsPersian(group.totalAmount)} ت",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = accentColor.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                group.payments.forEach { entry ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${formatTimestampToPersianTime(entry.timestamp)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${formatNumberAsPersian(entry.amount)} ت",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
                     }
                 }
             }

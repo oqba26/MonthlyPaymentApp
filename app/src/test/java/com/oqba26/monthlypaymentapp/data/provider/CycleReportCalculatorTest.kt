@@ -19,16 +19,16 @@ import saman.zamani.persiandate.PersianDate
 class CycleReportCalculatorTest {
 
     private fun shamsiNoonMillis(year: Int, month: Int, day: Int): Long {
-        return shamsiMillis(year, month, day, 12, 0)
+        return shamsiMillis(year, month, day, 12)
     }
 
-    private fun shamsiMillis(year: Int, month: Int, day: Int, hour: Int, minute: Int = 0): Long {
+    private fun shamsiMillis(year: Int, month: Int, day: Int, hour: Int): Long {
         return PersianDate().apply {
             shYear = year
             shMonth = month
             shDay = day
             this.hour = hour
-            this.minute = minute
+            minute = 0
             second = 0
         }.time
     }
@@ -192,10 +192,10 @@ class CycleReportCalculatorTest {
 
     @Test
     fun earlyOpenSplitsCycleAtExactTimestampIncludesOverduesAndAutoResetsNextMonth() {
-        val azar20Morning = shamsiMillis(1405, 9, 20, 10, 0)
-        val azar20OpenedAt = shamsiMillis(1405, 9, 20, 14, 0)
-        val azar20Afternoon = shamsiMillis(1405, 9, 20, 15, 0)
-        val azar25 = shamsiMillis(1405, 9, 25, 11, 0)
+        val azar20Morning = shamsiMillis(1405, 9, 20, 10)
+        val azar20OpenedAt = shamsiMillis(1405, 9, 20, 14)
+        val azar20Afternoon = shamsiMillis(1405, 9, 20, 15)
+        val azar25 = shamsiMillis(1405, 9, 25, 11)
 
         val overrides = mapOf(CollectionCycleKey(1405, 9) to azar20OpenedAt)
 
@@ -279,5 +279,65 @@ class CycleReportCalculatorTest {
         assertEquals(1, mosqueReports.size)
         assertEquals(8, mosqueReports[0].startMonth)
         assertEquals(750_000.0, mosqueReports[0].totalAmount, 0.01)
+    }
+
+    @Test
+    fun buildCycleReportsGroupsPaymentsByPersonAndSumsTotals() {
+        val aban25 = shamsiMillis(1405, 8, 25, 10)
+        val aban26 = shamsiMillis(1405, 8, 26, 12)
+        val persons = mapOf(
+            "p1" to Person(id = "p1", name = "ایوب عابدی", category = "salary"),
+            "p2" to Person(id = "p2", name = "علی رضایی", category = "salary")
+        )
+        val payments = listOf(
+            PaymentRecord(
+                id = "m5", personId = "p1", amount = 300_000.0,
+                shamsiYear = 1405, shamsiMonth = 5,
+                timestamp = aban25, createdAt = aban25,
+                category = "salary", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "m6", personId = "p1", amount = 300_000.0,
+                shamsiYear = 1405, shamsiMonth = 6,
+                timestamp = aban25, createdAt = aban25,
+                category = "salary", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "m7", personId = "p1", amount = 300_000.0,
+                shamsiYear = 1405, shamsiMonth = 7,
+                timestamp = aban25, createdAt = aban25,
+                category = "salary", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "p2-m8", personId = "p2", amount = 450_000.0,
+                shamsiYear = 1405, shamsiMonth = 8,
+                timestamp = aban26, createdAt = aban26,
+                category = "salary", paymentMethod = PaymentMethod.CASH.code
+            )
+        )
+
+        val reports = CycleReportCalculator.buildCycleReports(
+            categoryPayments = payments,
+            personsMap = persons,
+            category = "salary",
+            referenceMillis = aban26
+        )
+
+        assertEquals(1, reports.size)
+        val cycle = reports[0]
+        assertEquals(4, cycle.paymentCount)
+        assertEquals(2, cycle.personGroups.size)
+
+        // Most recent payer first (p2 on Aban 26, then p1 on Aban 25)
+        assertEquals("p2", cycle.personGroups[0].personId)
+        assertEquals(1, cycle.personGroups[0].payments.size)
+        assertEquals(450_000.0, cycle.personGroups[0].totalAmount, 0.01)
+
+        val ayoubGroup = cycle.personGroups[1]
+        assertEquals("p1", ayoubGroup.personId)
+        assertEquals("ایوب عابدی", ayoubGroup.personName)
+        assertEquals(3, ayoubGroup.payments.size)
+        assertEquals(900_000.0, ayoubGroup.totalAmount, 0.01)
+        assertEquals(listOf(7, 6, 5), ayoubGroup.payments.map { it.targetMonth })
     }
 }

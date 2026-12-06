@@ -17,6 +17,9 @@ data class PersonUiModel(
     val monthlyCommitment: Double = 0.0,
     val unpaidMonthsNames: List<String> = emptyList(),
     val unpaidMonths: List<Int> = emptyList(),
+    val unpaidMonthRemainingAmounts: Map<Int, Double> = emptyMap(),
+    val currentMonthPaidAmount: Double = 0.0,
+    val currentMonthRemainingAmount: Double = 0.0,
     val needsSync: Boolean = false,
     val lastPaymentTime: Long? = null,
     val lastPaymentAmount: Double? = null
@@ -53,11 +56,16 @@ data class PersonDetailUiState(
 data class MonthUiModel(
     val month: Int,
     val payment: PaymentRecord?,
-    val status: MonthStatus
+    val status: MonthStatus,
+    val payments: List<PaymentRecord> = emptyList(),
+    val paidAmount: Double = 0.0,
+    val commitmentAmount: Double = 0.0,
+    val remainingAmount: Double = 0.0,
 )
 
 enum class MonthStatus {
     PAID,
+    PARTIAL,
     AVAILABLE,
     FUTURE_MONTH,
     PAST_YEAR,
@@ -135,7 +143,9 @@ sealed class PersonScreenEvent {
         val months: List<Int>,
         val year: Int,
         val amount: Double,
-        val paymentMethod: String = PaymentMethod.POS.code
+        val paymentMethod: String = PaymentMethod.POS.code,
+        val surplusAmount: Double = 0.0,
+        val monthAmounts: Map<Int, Double> = emptyMap()
     ) : PersonScreenEvent()
     data class ExportYearlyReport(val year: Int) : PersonScreenEvent()
 
@@ -167,12 +177,22 @@ data class MonthlyFinancialReport(
 
 data class CyclePaymentDetail(
     val paymentId: String,
+    val personId: String = "",
     val personName: String,
     val amount: Double,
     val targetMonthName: String,
     val targetYear: Int,
+    val targetMonth: Int = 0,
     val paymentMethod: PaymentMethod,
     val timestampMillis: Long
+)
+
+data class CyclePersonGroup(
+    val personId: String,
+    val personName: String,
+    val totalAmount: Double,
+    val latestTimestampMillis: Long,
+    val payments: List<CyclePaymentDetail>
 )
 
 data class CycleFinancialReport(
@@ -186,7 +206,8 @@ data class CycleFinancialReport(
     val cardPostBankTotal: Double,
     val cardOtherTotal: Double,
     val cashTotal: Double,
-    val details: List<CyclePaymentDetail>
+    val details: List<CyclePaymentDetail>,
+    val personGroups: List<CyclePersonGroup> = emptyList()
 )
 
 data class DebtorDetail(

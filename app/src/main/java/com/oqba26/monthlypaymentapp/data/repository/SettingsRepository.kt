@@ -39,6 +39,7 @@ class SettingsRepository(context: Context) {
         val ALLOW_OPERATOR_LOGOUT = booleanPreferencesKey("allow_operator_logout")
         val REALTIME_NOTIFICATIONS_ENABLED = booleanPreferencesKey("realtime_notifications_enabled")
         val SALARY_CYCLE_OVERRIDES = stringPreferencesKey("salary_cycle_overrides")
+        val PENDING_DEFAULT_PAYMENT_AMOUNT_SYNC = booleanPreferencesKey("pending_default_payment_amount_sync")
 
         /** آخرین versionCodeی که با آن اجرا شده — مبنای تشخیص ارتقای نسخه برای گرفتن snapshot. */
         val LAST_RUN_VERSION_CODE = intPreferencesKey("last_run_version_code")
@@ -87,6 +88,16 @@ class SettingsRepository(context: Context) {
 
     suspend fun saveDefaultPaymentAmount(amount: Double) {
         dataStore.edit { it[DEFAULT_PAYMENT_AMOUNT] = amount }
+    }
+
+    suspend fun getSavedDefaultPaymentAmount(): Double? =
+        dataStore.data.first()[DEFAULT_PAYMENT_AMOUNT]
+
+    suspend fun isDefaultPaymentAmountPendingSync(): Boolean =
+        dataStore.data.first()[PENDING_DEFAULT_PAYMENT_AMOUNT_SYNC] ?: false
+
+    suspend fun setDefaultPaymentAmountPendingSync(pending: Boolean) {
+        dataStore.edit { it[PENDING_DEFAULT_PAYMENT_AMOUNT_SYNC] = pending }
     }
 
     suspend fun saveSelectedFont(fontName: String) {

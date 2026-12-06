@@ -129,17 +129,23 @@ fun PaidListScreen(
         }
 
         personForBulkPayment.value?.let { person: PersonUiModel ->
+            val currentCategory by viewModel.currentCategory.collectAsState()
+            val isMosque = currentCategory == "mosque"
+            val commitment = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount
             BulkPaymentDialog(
                 availableMonths = person.unpaidMonths,
-                defaultAmount = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount,
-                onConfirm = { selected: List<Int>, amount: Double, paymentMethod: String ->
+                defaultAmount = commitment,
+                commitmentAmount = if (isMosque) 0.0 else commitment,
+                monthRemainingAmounts = person.unpaidMonthRemainingAmounts,
+                onConfirm = { monthAmounts: Map<Int, Double>, paymentMethod: String ->
                     viewModel.onEvent(
                         PersonScreenEvent.AddBulkPayments(
                             personId = person.id,
-                            months = selected,
+                            months = monthAmounts.keys.toList(),
                             year = com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear(),
-                            amount = amount,
-                            paymentMethod = paymentMethod
+                            amount = commitment,
+                            paymentMethod = paymentMethod,
+                            monthAmounts = monthAmounts
                         )
                     )
                     personForBulkPayment.value = null

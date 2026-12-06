@@ -10,6 +10,7 @@ import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import com.oqba26.monthlypaymentapp.utils.normalizeEpochMillis
 import com.oqba26.monthlypaymentapp.viewmodel.CycleFinancialReport
 import com.oqba26.monthlypaymentapp.viewmodel.CyclePaymentDetail
+import com.oqba26.monthlypaymentapp.viewmodel.CyclePersonGroup
 
 object CycleReportCalculator {
 
@@ -57,14 +58,35 @@ object CycleReportCalculator {
                     }
                     CyclePaymentDetail(
                         paymentId = payment.id,
+                        personId = payment.personId,
                         personName = personName,
                         amount = payment.amount,
                         targetMonthName = getPersianMonthName(payment.shamsiMonth),
                         targetYear = payment.shamsiYear,
+                        targetMonth = payment.shamsiMonth,
                         paymentMethod = method,
                         timestampMillis = millis
                     )
                 }
+
+                val personGroups = details
+                    .groupBy { it.personId.ifBlank { it.personName } }
+                    .entries
+                    .map { (groupKey, personPayments) ->
+                        val sortedPersonPayments = personPayments.sortedWith(
+                            compareByDescending<CyclePaymentDetail> { it.timestampMillis }
+                                .thenByDescending { it.targetYear }
+                                .thenByDescending { it.targetMonth }
+                        )
+                        CyclePersonGroup(
+                            personId = groupKey,
+                            personName = sortedPersonPayments.first().personName,
+                            totalAmount = sortedPersonPayments.sumOf { it.amount },
+                            latestTimestampMillis = sortedPersonPayments.maxOf { it.timestampMillis },
+                            payments = sortedPersonPayments
+                        )
+                    }
+                    .sortedByDescending { it.latestTimestampMillis }
 
                 CycleFinancialReport(
                     startYear = cycleKey.startYear,
@@ -77,7 +99,8 @@ object CycleReportCalculator {
                     cardPostBankTotal = cardPostBankTotal,
                     cardOtherTotal = cardOtherTotal,
                     cashTotal = cashTotal,
-                    details = details
+                    details = details,
+                    personGroups = personGroups
                 )
             }
     }

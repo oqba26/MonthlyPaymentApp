@@ -93,22 +93,8 @@ class LocalPersonRepository(
                 paymentDao.deleteByIds(deletedPaymentIds)
             }
 
-            // پاک‌سازی پرداخت‌های تکراری: برای هر شخص، سال و ماه (غیر از مسجد)، حداکثر ۱ پرداخت نگه‌داری شود
-            val duplicatePayments = paymentDao.getAllPayments()
-                .filter { it.category != "mosque" }
-                .groupBy { Triple(it.personId, it.shamsiYear, it.shamsiMonth) }
-                .values
-                .filter { it.size > 1 }
-                .flatMap { group ->
-                    val sorted = group.sortedByDescending { it.timestamp }
-                    sorted.drop(1).map { it.id }
-                }
-            if (duplicatePayments.isNotEmpty()) {
-                paymentDao.deleteByIds(duplicatePayments)
-                for (dupId in duplicatePayments) {
-                    syncQueueDao.insert(SyncQueue(entityId = dupId, type = SyncType.PAYMENT, operation = SyncOperation.DELETE))
-                }
-            }
+            // پرداخت‌های چندمرحله‌ای (پرداخت جزئی / علی‌الحساب) در یک ماه مجاز هستند،
+            // بنابراین رکوردهای هم‌ماه حذف نمی‌شوند و مجموع آن‌ها ملاک تسویه قرار می‌گیرد.
         }
     }
 

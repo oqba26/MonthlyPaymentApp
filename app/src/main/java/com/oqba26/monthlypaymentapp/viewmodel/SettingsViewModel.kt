@@ -294,8 +294,17 @@ class SettingsViewModel @Inject constructor(
     fun saveDefaultPaymentAmount(amount: String) {
         viewModelScope.launch {
             val amountAsDouble = amount.toDoubleOrNull() ?: return@launch
+            if (amountAsDouble <= 0.0) {
+                _toastMessage.emit("مبلغ پیش‌فرض باید بیشتر از صفر باشد")
+                return@launch
+            }
             settingsRepository.saveDefaultPaymentAmount(amountAsDouble)
-            _toastMessage.emit("مبلغ پیش‌فرض ذخیره شد")
+            val synced = networkRepository.saveDefaultPaymentAmount(amountAsDouble)
+            settingsRepository.setDefaultPaymentAmountPendingSync(!synced)
+            _toastMessage.emit(
+                if (synced) "مبلغ پیش‌فرض ذخیره و روی سرور همگام‌سازی شد"
+                else "مبلغ پیش‌فرض ذخیره شد (در انتظار همگام‌سازی با سرور)"
+            )
         }
     }
 

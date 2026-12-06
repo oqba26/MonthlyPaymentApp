@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -27,7 +32,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -48,13 +55,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
+import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
+import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 
-private val SURPLUS_TAG_REGEX = Regex("(?:\\s*[|\\-]\\s*)?[0-9۰-۹٬,]+\\s*تومان مازاد بر تعهد")
+enum class PaymentAdjustmentMode {
+    SURPLUS,
+    DEFICIT
+}
 
 internal fun normalizeAmountInputDigits(value: String): String {
     val digitsOnly = value.filter { it.isDigit() || it in '\u0660'..'\u0669' || it in '\u06f0'..'\u06f9' }
@@ -72,13 +85,49 @@ fun buildDescriptionWithSurplus(
     amount: Double,
     commitmentAmount: Double
 ): String {
-    val cleaned = baseDescription.replace(SURPLUS_TAG_REGEX, "").trim()
-    if (commitmentAmount <= 0.0 || amount <= commitmentAmount) {
-        return cleaned
+    return PaymentCommitmentHelper.buildDescriptionWithAdjustment(
+        baseDescription = baseDescription,
+        amount = amount,
+        commitmentAmount = commitmentAmount
+    )
+}
+
+@Composable
+fun PaymentAdjustmentModeRow(
+    mode: PaymentAdjustmentMode,
+    onModeChange: (PaymentAdjustmentMode) -> Unit,
+    surplusLabel: String = "+ مازاد بر تعهد",
+    deficitLabel: String = "- کسری از تعهد",
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = mode == PaymentAdjustmentMode.SURPLUS,
+            onClick = { onModeChange(PaymentAdjustmentMode.SURPLUS) },
+            label = {
+                Text(
+                    text = surplusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium
+                )
+            },
+            modifier = Modifier.weight(1f)
+        )
+        FilterChip(
+            selected = mode == PaymentAdjustmentMode.DEFICIT,
+            onClick = { onModeChange(PaymentAdjustmentMode.DEFICIT) },
+            label = {
+                Text(
+                    text = deficitLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium
+                )
+            },
+            modifier = Modifier.weight(1f)
+        )
     }
-    val surplus = amount - commitmentAmount
-    val surplusText = "${formatNumberAsPersian(surplus)} تومان مازاد بر تعهد"
-    return if (cleaned.isBlank()) surplusText else "$cleaned - $surplusText"
 }
 
 @Composable
@@ -86,11 +135,18 @@ fun QuickAmountChipsRow(
     currentAmountText: String,
     commitmentAmount: Double,
     isSurplusMode: Boolean = false,
+    isDeficitMode: Boolean = false,
+    maxDeficitAmount: Double = 0.0,
     onAmountTextChange: (String) -> Unit
 ) {
+    val currentVal = currentAmountText.toLongOrNull() ?: 0L
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = if (isSurplusMode) "افزودن سریع به مازاد:" else "مبالغ سریع:",
+            text = when {
+                isDeficitMode -> "مبالغ سریع کسری:"
+                isSurplusMode -> "مبالغ سریع مازاد:"
+                else -> "مبالغ سریع:"
+            },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -100,17 +156,51 @@ fun QuickAmountChipsRow(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf(50_000L to "+۵۰ هزار", 100_000L to "+۱۰۰ هزار", 200_000L to "+۲۰۰ هزار").forEach { (delta, label) ->
-                AssistChip(
-                    onClick = {
-                        val current = currentAmountText.toLongOrNull() ?: 0L
-                        onAmountTextChange((current + delta).toString())
-                    },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+            if (isDeficitMode) {
+                val maxLimit = maxDeficitAmount.toLong()
+                val deficitPresets = listOf(
+                    50_000L to "۵۰ هزار",
+                    100_000L to "۱۰۰ هزار",
+                    150_000L to "۱۵۰ هزار",
+                    200_000L to "۲۰۰ هزار",
+                    500_000L to "۵۰۰ هزار"
                 )
-            }
-            if (isSurplusMode) {
-                if ((currentAmountText.toLongOrNull() ?: 0L) > 0L) {
+                val visibleDeficitPresets = if (maxLimit > 0L) {
+                    deficitPresets.filter { (preset, _) -> preset < maxLimit }
+                } else {
+                    deficitPresets
+                }
+                visibleDeficitPresets.forEach { (preset, label) ->
+                        FilterChip(
+                            selected = currentVal == preset,
+                            onClick = {
+                                onAmountTextChange(if (currentVal == preset) "" else preset.toString())
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                if (currentVal > 0L) {
+                    AssistChip(
+                        onClick = { onAmountTextChange("") },
+                        label = { Text("حذف کسری", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            } else if (isSurplusMode) {
+                listOf(
+                    50_000L to "۵۰ هزار",
+                    100_000L to "۱۰۰ هزار",
+                    200_000L to "۲۰۰ هزار",
+                    500_000L to "۵۰۰ هزار"
+                ).forEach { (preset, label) ->
+                    FilterChip(
+                        selected = currentVal == preset,
+                        onClick = {
+                            onAmountTextChange(if (currentVal == preset) "" else preset.toString())
+                        },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                if (currentVal > 0L) {
                     AssistChip(
                         onClick = { onAmountTextChange("") },
                         label = { Text("حذف مازاد", style = MaterialTheme.typography.labelSmall) }
@@ -118,8 +208,10 @@ fun QuickAmountChipsRow(
                 }
             } else {
                 if (commitmentAmount > 0.0) {
-                    AssistChip(
-                        onClick = { onAmountTextChange(commitmentAmount.toLong().toString()) },
+                    val commitmentLong = commitmentAmount.toLong()
+                    FilterChip(
+                        selected = currentVal == commitmentLong,
+                        onClick = { onAmountTextChange(commitmentLong.toString()) },
                         label = {
                             Text(
                                 "مبلغ تعهد (${formatNumberAsPersian(commitmentAmount)})",
@@ -128,9 +220,17 @@ fun QuickAmountChipsRow(
                         }
                     )
                 }
-                listOf(100_000L to "۱۰۰ هزار", 200_000L to "۲۰۰ هزار", 500_000L to "۵۰۰ هزار").forEach { (preset, label) ->
-                    AssistChip(
-                        onClick = { onAmountTextChange(preset.toString()) },
+                listOf(
+                    50_000L to "۵۰ هزار",
+                    100_000L to "۱۰۰ هزار",
+                    200_000L to "۲۰۰ هزار",
+                    500_000L to "۵۰۰ هزار"
+                ).forEach { (preset, label) ->
+                    FilterChip(
+                        selected = currentVal == preset,
+                        onClick = {
+                            onAmountTextChange(if (currentVal == preset) "" else preset.toString())
+                        },
                         label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                     )
                 }
@@ -142,32 +242,44 @@ fun QuickAmountChipsRow(
 @Composable
 fun PaymentTotalSummaryBadge(
     totalAmount: Double,
-    surplusAmount: Double
+    surplusAmount: Double,
+    deficitAmount: Double = 0.0,
+    monthsCount: Int? = null
 ) {
-    val hasSurplus = surplusAmount > 0.0
+    val hasSurplus = surplusAmount > 0.5
+    val hasDeficit = !hasSurplus && deficitAmount > 0.5
+    val containerColor = when {
+        hasSurplus -> MaterialTheme.colorScheme.tertiaryContainer
+        hasDeficit -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    }
+    val contentColor = when {
+        hasSurplus -> MaterialTheme.colorScheme.onTertiaryContainer
+        hasDeficit -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Surface(
-        color = if (hasSurplus) {
-            MaterialTheme.colorScheme.tertiaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-        },
+        color = containerColor,
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        val text = if (hasSurplus) {
-            "جمع کل قابل ثبت: ${formatNumberAsPersian(totalAmount)} تومان (${formatNumberAsPersian(surplusAmount)} مازاد بر تعهد)"
+        val countPrefix = if (monthsCount != null && monthsCount > 1) {
+            " (${monthsCount.toString().toPersianDigits()} ماه)"
         } else {
-            "جمع کل قابل ثبت: ${formatNumberAsPersian(totalAmount)} تومان"
+            ""
+        }
+        val text = when {
+            totalAmount <= 0.0 -> "مبلغ قابل ثبت باید بیشتر از صفر باشد"
+            hasSurplus -> "جمع کل قابل ثبت$countPrefix: ${formatNumberAsPersian(totalAmount)} تومان (${formatNumberAsPersian(surplusAmount)} مازاد بر تعهد)"
+            hasDeficit -> "جمع کل قابل ثبت$countPrefix: ${formatNumberAsPersian(totalAmount)} تومان (${formatNumberAsPersian(deficitAmount)} کسری / باقیمانده تعهد)"
+            else -> "جمع کل قابل ثبت$countPrefix: ${formatNumberAsPersian(totalAmount)} تومان"
         }
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            color = if (hasSurplus) {
-                MaterialTheme.colorScheme.onTertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
         )
     }
@@ -216,118 +328,186 @@ fun EditPaymentDialog(
     onDismiss: () -> Unit
 ) {
     val hasCommitment = commitmentAmount > 0.0
-    val initialBase = if (hasCommitment && paymentRecord.amount > commitmentAmount) {
+    val isInitiallySurplus = hasCommitment && paymentRecord.amount > commitmentAmount + 0.5
+    val isInitiallyDeficit = hasCommitment && paymentRecord.amount + 0.5 < commitmentAmount
+    val initialMode = if (isInitiallyDeficit) PaymentAdjustmentMode.DEFICIT else PaymentAdjustmentMode.SURPLUS
+    val initialBase = if (isInitiallySurplus || isInitiallyDeficit) {
         commitmentAmount.toLong().toString()
     } else {
         paymentRecord.amount.toLong().toString()
     }
-    val initialSurplus = if (hasCommitment && paymentRecord.amount > commitmentAmount) {
-        (paymentRecord.amount - commitmentAmount).toLong().toString()
-    } else {
-        ""
+    val initialAdjustment = when {
+        isInitiallySurplus -> (paymentRecord.amount - commitmentAmount).toLong().toString()
+        isInitiallyDeficit -> (commitmentAmount - paymentRecord.amount).toLong().toString()
+        else -> ""
     }
 
     var amountText by remember { mutableStateOf(initialBase) }
-    var surplusText by remember { mutableStateOf(initialSurplus) }
+    var adjustmentMode by remember { mutableStateOf(initialMode) }
+    var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(paymentRecord.description ?: "") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.fromCode(paymentRecord.paymentMethod)) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val baseAmount = amountText.toDoubleOrNull() ?: 0.0
-    val surplusAmount = if (hasCommitment) (surplusText.toDoubleOrNull() ?: 0.0) else 0.0
-    val totalAmount = baseAmount + surplusAmount
+    val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
+    val totalAmount = if (!hasCommitment || adjustmentMode == PaymentAdjustmentMode.SURPLUS) {
+        baseAmount + adjustmentAmount
+    } else {
+        (baseAmount - adjustmentAmount).coerceAtLeast(0.0)
+    }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-                    .heightIn(max = 660.dp),
-                shape = RoundedCornerShape(24.dp)
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = "ویرایش پرداخت",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ویرایش پرداخت",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "بستن")
+                        }
+                    }
 
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { value -> amountText = normalizeAmountInputDigits(value) },
-                        label = { Text(if (hasCommitment) "مبلغ تعهد (تومان)" else "مبلغ (به تومان)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        visualTransformation = PersianNumberVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    if (hasCommitment) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+
                         OutlinedTextField(
-                            value = surplusText,
-                            onValueChange = { value -> surplusText = normalizeAmountInputDigits(value) },
-                            label = { Text("مبلغ مازاد (اختیاری - تومان)") },
-                            placeholder = { Text("مثلاً ۱۰۰٬۰۰۰") },
+                            value = amountText,
+                            onValueChange = { value -> amountText = normalizeAmountInputDigits(value) },
+                            label = { Text(if (hasCommitment) "مبلغ تعهد (تومان)" else "مبلغ (به تومان)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             visualTransformation = PersianNumberVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
 
-                    QuickAmountChipsRow(
-                        currentAmountText = if (hasCommitment) surplusText else amountText,
-                        commitmentAmount = commitmentAmount,
-                        isSurplusMode = hasCommitment,
-                        onAmountTextChange = {
-                            if (hasCommitment) surplusText = it else amountText = it
-                        }
-                    )
-
-                    if (hasCommitment) {
-                        PaymentTotalSummaryBadge(
-                            totalAmount = totalAmount,
-                            surplusAmount = (totalAmount - commitmentAmount).coerceAtLeast(0.0)
-                        )
-                    }
-
-                    PaymentMethodSelector(
-                        selectedMethod = selectedMethod,
-                        onMethodSelected = { selectedMethod = it }
-                    )
-
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it },
-                        label = { Text("توضیحات (اختیاری)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = {
-                            val amountForReceipt = if (totalAmount > 0.0) totalAmount else paymentRecord.amount
-                            val descForReceipt = buildDescriptionWithSurplus(description, amountForReceipt, commitmentAmount)
-                            onShare(
-                                paymentRecord.copy(
-                                    amount = amountForReceipt,
-                                    description = descForReceipt,
-                                    paymentMethod = selectedMethod.code
-                                )
+                        if (hasCommitment) {
+                            PaymentAdjustmentModeRow(
+                                mode = adjustmentMode,
+                                onModeChange = { newMode ->
+                                    if (newMode != adjustmentMode) {
+                                        adjustmentMode = newMode
+                                        adjustmentText = ""
+                                    }
+                                }
                             )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("اشتراک‌گذاری رسید")
+
+                            OutlinedTextField(
+                                value = adjustmentText,
+                                onValueChange = { value -> adjustmentText = normalizeAmountInputDigits(value) },
+                                label = {
+                                    Text(
+                                        if (adjustmentMode == PaymentAdjustmentMode.DEFICIT) {
+                                            "مبلغ کسری (اختیاری - تومان)"
+                                        } else {
+                                            "مبلغ مازاد (اختیاری - تومان)"
+                                        }
+                                    )
+                                },
+                                placeholder = { Text("مثلاً ۱۰۰٬۰۰۰") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                visualTransformation = PersianNumberVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        QuickAmountChipsRow(
+                            currentAmountText = if (hasCommitment) adjustmentText else amountText,
+                            commitmentAmount = commitmentAmount,
+                            isSurplusMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.SURPLUS,
+                            isDeficitMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.DEFICIT,
+                            maxDeficitAmount = baseAmount,
+                            onAmountTextChange = {
+                                if (hasCommitment) adjustmentText = it else amountText = it
+                            }
+                        )
+
+                        if (hasCommitment) {
+                            PaymentTotalSummaryBadge(
+                                totalAmount = totalAmount,
+                                surplusAmount = (totalAmount - commitmentAmount).coerceAtLeast(0.0),
+                                deficitAmount = (commitmentAmount - totalAmount).coerceAtLeast(0.0)
+                            )
+                        }
+
+                        PaymentMethodSelector(
+                            selectedMethod = selectedMethod,
+                            onMethodSelected = { selectedMethod = it }
+                        )
+
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            label = { Text("توضیحات (اختیاری)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                val amountForReceipt = if (totalAmount > 0.0) totalAmount else paymentRecord.amount
+                                val descForReceipt = buildDescriptionWithSurplus(description, amountForReceipt, commitmentAmount)
+                                onShare(
+                                    paymentRecord.copy(
+                                        amount = amountForReceipt,
+                                        description = descForReceipt,
+                                        paymentMethod = selectedMethod.code
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("اشتراک‌گذاری رسید")
+                        }
+
+                        Button(
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Text("حذف این پرداخت")
+                        }
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -355,19 +535,6 @@ fun EditPaymentDialog(
                         ) {
                             Text("لغو")
                         }
-                    }
-
-                    Button(
-                        onClick = { showDeleteConfirm = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.error
-                        )
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null)
-                        Spacer(Modifier.padding(horizontal = 4.dp))
-                        Text("حذف این پرداخت")
                     }
                 }
             }
@@ -458,100 +625,156 @@ fun AddPaymentDialog(
     onDelete: (() -> Unit)? = null
 ) {
     val hasCommitment = commitmentAmount > 0.0
-    val initialBase = if (hasCommitment && defaultAmount > commitmentAmount) {
+    val isInitiallySurplus = hasCommitment && defaultAmount > commitmentAmount + 0.5
+    val isInitiallyDeficit = hasCommitment && defaultAmount > 0.0 && defaultAmount + 0.5 < commitmentAmount
+    val initialMode = if (isInitiallyDeficit) PaymentAdjustmentMode.DEFICIT else PaymentAdjustmentMode.SURPLUS
+    val initialBase = if (isInitiallySurplus || isInitiallyDeficit) {
         commitmentAmount.toLong().toString()
     } else {
         defaultAmount.toLong().toString()
     }
-    val initialSurplus = if (hasCommitment && defaultAmount > commitmentAmount) {
-        (defaultAmount - commitmentAmount).toLong().toString()
-    } else {
-        ""
+    val initialAdjustment = when {
+        isInitiallySurplus -> (defaultAmount - commitmentAmount).toLong().toString()
+        isInitiallyDeficit -> (commitmentAmount - defaultAmount).toLong().toString()
+        else -> ""
     }
 
     var rawAmount by remember { mutableStateOf(initialBase) }
-    var surplusAmountText by remember { mutableStateOf(initialSurplus) }
+    var adjustmentMode by remember { mutableStateOf(initialMode) }
+    var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(initialDescription) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val baseAmount = rawAmount.toDoubleOrNull() ?: 0.0
-    val surplusAmount = if (hasCommitment) (surplusAmountText.toDoubleOrNull() ?: 0.0) else 0.0
-    val totalAmount = baseAmount + surplusAmount
+    val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
+    val totalAmount = if (!hasCommitment || adjustmentMode == PaymentAdjustmentMode.SURPLUS) {
+        baseAmount + adjustmentAmount
+    } else {
+        (baseAmount - adjustmentAmount).coerceAtLeast(0.0)
+    }
     val title =
         if (onDelete != null) "ویرایش پرداخت برای $personName" else "ثبت پرداخت برای $personName"
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-                    .heightIn(max = 660.dp),
-                shape = RoundedCornerShape(24.dp)
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    OutlinedTextField(
-                        value = rawAmount,
-                        onValueChange = { value -> rawAmount = normalizeAmountInputDigits(value) },
-                        label = { Text(if (hasCommitment) "مبلغ تعهد (تومان)" else "مبلغ (به تومان)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        visualTransformation = PersianNumberVisualTransformation(),
-                        singleLine = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "بستن")
+                        }
+                    }
 
-                    if (hasCommitment) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+
                         OutlinedTextField(
-                            value = surplusAmountText,
-                            onValueChange = { value -> surplusAmountText = normalizeAmountInputDigits(value) },
-                            label = { Text("مبلغ مازاد (اختیاری - تومان)") },
-                            placeholder = { Text("مثلاً ۱۰۰٬۰۰۰") },
+                            value = rawAmount,
+                            onValueChange = { value -> rawAmount = normalizeAmountInputDigits(value) },
+                            label = { Text(if (hasCommitment) "مبلغ تعهد (تومان)" else "مبلغ (به تومان)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             visualTransformation = PersianNumberVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    }
 
-                    QuickAmountChipsRow(
-                        currentAmountText = if (hasCommitment) surplusAmountText else rawAmount,
-                        commitmentAmount = commitmentAmount,
-                        isSurplusMode = hasCommitment,
-                        onAmountTextChange = {
-                            if (hasCommitment) surplusAmountText = it else rawAmount = it
+                        if (hasCommitment) {
+                            PaymentAdjustmentModeRow(
+                                mode = adjustmentMode,
+                                onModeChange = { newMode ->
+                                    if (newMode != adjustmentMode) {
+                                        adjustmentMode = newMode
+                                        adjustmentText = ""
+                                    }
+                                }
+                            )
+
+                            OutlinedTextField(
+                                value = adjustmentText,
+                                onValueChange = { value -> adjustmentText = normalizeAmountInputDigits(value) },
+                                label = {
+                                    Text(
+                                        if (adjustmentMode == PaymentAdjustmentMode.DEFICIT) {
+                                            "مبلغ کسری (اختیاری - تومان)"
+                                        } else {
+                                            "مبلغ مازاد (اختیاری - تومان)"
+                                        }
+                                    )
+                                },
+                                placeholder = { Text("مثلاً ۱۰۰٬۰۰۰") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                visualTransformation = PersianNumberVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                    )
 
-                    if (hasCommitment) {
-                        PaymentTotalSummaryBadge(
-                            totalAmount = totalAmount,
-                            surplusAmount = (totalAmount - commitmentAmount).coerceAtLeast(0.0)
+                        QuickAmountChipsRow(
+                            currentAmountText = if (hasCommitment) adjustmentText else rawAmount,
+                            commitmentAmount = commitmentAmount,
+                            isSurplusMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.SURPLUS,
+                            isDeficitMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.DEFICIT,
+                            maxDeficitAmount = baseAmount,
+                            onAmountTextChange = {
+                                if (hasCommitment) adjustmentText = it else rawAmount = it
+                            }
+                        )
+
+                        if (hasCommitment) {
+                            PaymentTotalSummaryBadge(
+                                totalAmount = totalAmount,
+                                surplusAmount = (totalAmount - commitmentAmount).coerceAtLeast(0.0),
+                                deficitAmount = (commitmentAmount - totalAmount).coerceAtLeast(0.0)
+                            )
+                        }
+
+                        PaymentMethodSelector(
+                            selectedMethod = selectedMethod,
+                            onMethodSelected = { selectedMethod = it }
+                        )
+
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            label = { Text("توضیحات (اختیاری)") },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    PaymentMethodSelector(
-                        selectedMethod = selectedMethod,
-                        onMethodSelected = { selectedMethod = it }
-                    )
-
-                    OutlinedTextField(
-                        value = description,
-                        onValueChange = { description = it },
-                        label = { Text("توضیحات (اختیاری)") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -613,76 +836,198 @@ fun AddPaymentDialog(
 fun BulkPaymentDialog(
     availableMonths: List<Int>,
     defaultAmount: Double,
-    onConfirm: (List<Int>, Double, String) -> Unit,
+    commitmentAmount: Double = defaultAmount,
+    monthRemainingAmounts: Map<Int, Double> = emptyMap(),
+    onConfirm: (monthAmounts: Map<Int, Double>, paymentMethod: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val hasCommitment = commitmentAmount > 0.0
     val selectedMonths = remember { mutableStateListOf<Int>().apply { addAll(availableMonths) } }
-    var amountText by remember { mutableStateOf(defaultAmount.toInt().toString()) }
+    var amountText by remember { mutableStateOf(defaultAmount.toLong().toString()) }
+    var adjustmentMode by remember { mutableStateOf(PaymentAdjustmentMode.SURPLUS) }
+    var adjustmentText by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
 
+    val baseAmountPerMonth = amountText.toDoubleOrNull() ?: 0.0
+    val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
+    val selectedCount = selectedMonths.size
+
+    val allocatedAmounts = PaymentCommitmentHelper.allocateBulkPaymentAmounts(
+        selectedMonths = selectedMonths.toList(),
+        baseAmountPerMonth = baseAmountPerMonth,
+        defaultCommitment = defaultAmount,
+        monthRemainingAmounts = monthRemainingAmounts,
+        isDeficitMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.DEFICIT,
+        adjustmentAmount = adjustmentAmount
+    )
+    val totalAmount = allocatedAmounts.values.sum()
+    val expectedSelectedTotal = if (hasCommitment) {
+        selectedMonths.sumOf { month ->
+            monthRemainingAmounts[month] ?: commitmentAmount
+        }
+    } else {
+        0.0
+    }
+    val totalSurplus = if (hasCommitment) (totalAmount - expectedSelectedTotal).coerceAtLeast(0.0) else 0.0
+    val totalDeficit = if (hasCommitment) (expectedSelectedTotal - totalAmount).coerceAtLeast(0.0) else 0.0
+
     Dialog(
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         CompositionLocalProvider(
             LocalLayoutDirection provides LayoutDirection.Rtl
         ) {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 640.dp),
-                shape = RoundedCornerShape(24.dp)
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surface
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Text(
-                        text = "پرداخت دسته جمعی",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Text("ماه‌های مورد نظر را انتخاب کنید:")
-
-                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                        items(availableMonths) { month ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (selectedMonths.contains(month)) selectedMonths.remove(month)
-                                        else selectedMonths.add(month)
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = selectedMonths.contains(month),
-                                    onCheckedChange = { checked ->
-                                        if (checked) selectedMonths.add(month)
-                                        else selectedMonths.remove(month)
-                                    }
-                                )
-                                Text(getPersianMonthName(month))
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "پرداخت دسته جمعی",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "بستن")
                         }
                     }
 
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { value -> amountText = normalizeAmountInputDigits(value) },
-                        label = { Text("مبلغ برای هر ماه (تومان)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        visualTransformation = PersianNumberVisualTransformation()
-                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-                    PaymentMethodSelector(
-                        selectedMethod = selectedMethod,
-                        onMethodSelected = { selectedMethod = it }
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("ماه‌های مورد نظر را انتخاب کنید:")
+
+                        LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                            items(availableMonths) { month ->
+                                    val monthRemaining = monthRemainingAmounts[month]
+                                    val showPartialRemaining = hasCommitment &&
+                                        monthRemaining != null &&
+                                        monthRemaining > 0.0 &&
+                                        monthRemaining + 0.5 < commitmentAmount
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (selectedMonths.contains(month)) selectedMonths.remove(month)
+                                                else selectedMonths.add(month)
+                                            }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = selectedMonths.contains(month),
+                                            onCheckedChange = { checked ->
+                                                if (checked) selectedMonths.add(month)
+                                                else selectedMonths.remove(month)
+                                            }
+                                        )
+                                        Text(getPersianMonthName(month))
+                                        if (showPartialRemaining) {
+                                            Text(
+                                                text = " (باقیمانده: ${formatNumberAsPersian(monthRemaining)} ت)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { value -> amountText = normalizeAmountInputDigits(value) },
+                            label = {
+                                Text(
+                                    if (hasCommitment) "مبلغ تعهد هر ماه (تومان)" else "مبلغ برای هر ماه (تومان)"
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            visualTransformation = PersianNumberVisualTransformation(),
+                            singleLine = true
+                        )
+
+                        if (hasCommitment) {
+                            PaymentAdjustmentModeRow(
+                                mode = adjustmentMode,
+                                onModeChange = { newMode ->
+                                    if (newMode != adjustmentMode) {
+                                        adjustmentMode = newMode
+                                        adjustmentText = ""
+                                    }
+                                },
+                                surplusLabel = "+ مازاد کل",
+                                deficitLabel = "- کسری کل"
+                            )
+
+                            OutlinedTextField(
+                                value = adjustmentText,
+                                onValueChange = { value -> adjustmentText = normalizeAmountInputDigits(value) },
+                                label = {
+                                    Text(
+                                        if (adjustmentMode == PaymentAdjustmentMode.DEFICIT) {
+                                            "مبلغ کسری کل (اختیاری - تومان)"
+                                        } else {
+                                            "مبلغ مازاد کل (اختیاری - تومان)"
+                                        }
+                                    )
+                                },
+                                placeholder = { Text("مثلاً ۱۰۰٬۰۰۰") },
+                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                visualTransformation = PersianNumberVisualTransformation(),
+                                singleLine = true
+                            )
+                        }
+
+                        QuickAmountChipsRow(
+                            currentAmountText = if (hasCommitment) adjustmentText else amountText,
+                            commitmentAmount = commitmentAmount,
+                            isSurplusMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.SURPLUS,
+                            isDeficitMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.DEFICIT,
+                            maxDeficitAmount = expectedSelectedTotal,
+                            onAmountTextChange = {
+                                if (hasCommitment) adjustmentText = it else amountText = it
+                            }
+                        )
+
+                        if (selectedCount > 0) {
+                            PaymentTotalSummaryBadge(
+                                totalAmount = totalAmount,
+                                surplusAmount = totalSurplus,
+                                deficitAmount = totalDeficit,
+                                monthsCount = selectedCount
+                            )
+                        }
+
+                        PaymentMethodSelector(
+                            selectedMethod = selectedMethod,
+                            onMethodSelected = { selectedMethod = it }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -691,10 +1036,9 @@ fun BulkPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                val finalAmount = amountText.toDoubleOrNull() ?: defaultAmount
-                                onConfirm(selectedMonths.toList(), finalAmount, selectedMethod.code)
+                                onConfirm(allocatedAmounts, selectedMethod.code)
                             },
-                            enabled = selectedMonths.isNotEmpty()
+                            enabled = selectedMonths.isNotEmpty() && totalAmount > 0.0
                         ) {
                             Text("ثبت پرداخت‌ها")
                         }

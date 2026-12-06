@@ -141,6 +141,9 @@ fun PersonDetailScreen(
                             } else {
                                 addingPaymentMonth = monthModel.month
                             }
+                        },
+                        onPaymentEditClick = { payment ->
+                            editingPayment = payment
                         }
                     )
                 }
@@ -154,9 +157,16 @@ fun PersonDetailScreen(
     val effectiveCommitmentForSurplus = if (isMosque) 0.0 else personCommitment
 
     editingPayment?.let { payment ->
+        val monthStateForEdit = detailState.monthStates.find { it.month == payment.shamsiMonth }
+        val otherPaidInMonth = ((monthStateForEdit?.paidAmount ?: payment.amount) - payment.amount).coerceAtLeast(0.0)
+        val commitmentForThisRecord = if (effectiveCommitmentForSurplus > 0.0) {
+            (effectiveCommitmentForSurplus - otherPaidInMonth).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
         EditPaymentDialog(
             paymentRecord = payment,
-            commitmentAmount = effectiveCommitmentForSurplus,
+            commitmentAmount = commitmentForThisRecord,
             onConfirm = { amount, desc, paymentMethod ->
                 viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc, paymentMethod))
                 editingPayment = null
@@ -174,24 +184,28 @@ fun PersonDetailScreen(
         )
     }
 
-    // دیالوگ افزودن (اصلاح شده)
+    // دیالوگ افزودن / تکمیل پرداخت
     addingPaymentMonth?.let { month ->
         val monthName = getPersianMonthName(month)
         val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
+        val monthModel = detailState.monthStates.find { it.month == month }
+        val isPartial = !isMosque && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
+        val targetAmount = if (isPartial) monthModel.remainingAmount else personCommitment
+        val targetCommitment = if (isMosque) 0.0 else targetAmount
 
         val isCurrentMonth = (month == getCurrentShamsiMonth()) && (detailState.selectedYear == getCurrentShamsiYear())
-        val initialDesc = if (isMosque) {
-            "پرداخت کمک به مسجد در تاریخ $currentDateTime ثبت شد."
-        } else if (isCurrentMonth) {
-            "پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
-        } else {
-            "پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
+        val initialDesc = when {
+            isMosque -> "پرداخت کمک به مسجد در تاریخ $currentDateTime ثبت شد."
+            isPartial && isCurrentMonth -> "تکمیل پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+            isPartial -> "تکمیل پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
+            isCurrentMonth -> "پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+            else -> "پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
         }
 
         AddPaymentDialog(
             personName = detailState.person?.name ?: "",
-            defaultAmount = personCommitment,
-            commitmentAmount = effectiveCommitmentForSurplus,
+            defaultAmount = targetAmount,
+            commitmentAmount = targetCommitment,
             initialDescription = initialDesc,
             onConfirm = { amount, description, paymentMethod ->
                 viewModel.onEvent(
@@ -612,11 +626,13 @@ fun MonthListItem(
     startMonth: Int,
     isMosqueCategory: Boolean = false,
     onHeaderClick: () -> Unit,
-    onEditClick: () -> Unit
+    onEditClick: () -> Unit,
+    onPaymentEditClick: (PaymentRecord) -> Unit = {},
 ) {
     val context = LocalContext.current
     val containerColor = when (month.status) {
         MonthStatus.PAID -> MaterialTheme.colorScheme.primaryContainer
+        MonthStatus.PARTIAL -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
         MonthStatus.AVAILABLE -> MaterialTheme.colorScheme.surface
         MonthStatus.NOT_COMMITTED -> if (isMosqueCategory) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         else -> MaterialTheme.colorScheme.surfaceVariant
@@ -627,23 +643,22 @@ fun MonthListItem(
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .fillMaxWidth()
             .clickable {
-                if (month.status == MonthStatus.PAID) {
-                    onHeaderClick()
-                } else if (month.status == MonthStatus.AVAILABLE) {
-                    onEditClick()
-                } else if (month.status == MonthStatus.NOT_COMMITTED) {
-                    if (isMosqueCategory) {
-                        onEditClick()
-                    } else {
-                        val monthName = getPersianMonthName(startMonth)
-                        Toast.makeText(
-                            context,
-                            "ماه‌های قبل از $monthName ماه جزو تعهدات این فرد نیست",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                when (month.status) {
+                    MonthStatus.PAID -> onHeaderClick()
+                    MonthStatus.PARTIAL, MonthStatus.AVAILABLE -> onEditClick()
+                    MonthStatus.NOT_COMMITTED -> {
+                        if (isMosqueCategory) {
+                            onEditClick()
+                        } else {
+                            val monthName = getPersianMonthName(startMonth)
+                            Toast.makeText(
+                                context,
+                                "ماه‌های قبل از $monthName ماه جزو تعهدات این فرد نیست",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
-                } else {
-                    onHeaderClick()
+                    else -> onHeaderClick()
                 }
             },
         colors = CardDefaults.cardColors(containerColor = containerColor),
@@ -655,38 +670,113 @@ fun MonthListItem(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = getPersianMonthName(month.month),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (month.status == MonthStatus.NOT_COMMITTED && !isMosqueCategory) Color.Gray else Color.Unspecified
-                    )
-                    if ((month.status == MonthStatus.PAID) && (month.payment != null)) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        val methodShort = PaymentMethod.fromCode(month.payment.paymentMethod).shortTitle
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "${formatNumberAsPersian(month.payment.amount)} ت • $methodShort",
-                            style = MaterialTheme.typography.bodyMedium
+                            text = getPersianMonthName(month.month),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (month.status == MonthStatus.NOT_COMMITTED && !isMosqueCategory) Color.Gray else Color.Unspecified
+                        )
+                        if (month.status == MonthStatus.PAID && month.payments.size == 1 && month.payment != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val methodShort = PaymentMethod.fromCode(month.payment.paymentMethod).shortTitle
+                            Text(
+                                text = "${formatNumberAsPersian(month.payment.amount)} ت • $methodShort",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        } else if (month.status == MonthStatus.PAID && month.payments.size > 1) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${formatNumberAsPersian(month.paidAmount)} ت (${month.payments.size.toPersianDigits()} پرداخت)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    if (month.status == MonthStatus.PARTIAL) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "پرداخت‌شده: ${formatNumberAsPersian(month.paidAmount)} ت • باقیمانده: ${formatNumberAsPersian(month.remainingAmount)} ت",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-                if ((month.status == MonthStatus.PAID) || (month.status == MonthStatus.AVAILABLE)) {
-                    Button(
-                        onClick = onEditClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (month.status == MonthStatus.PAID) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-                        )
-                    ) {
-                        Text(if (month.status == MonthStatus.PAID) "ویرایش" else "پرداخت")
+                when {
+                    month.status == MonthStatus.PAID && month.payments.size <= 1 -> {
+                        Button(
+                            onClick = onEditClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Text("ویرایش")
+                        }
+                    }
+                    month.status == MonthStatus.PARTIAL -> {
+                        Button(
+                            onClick = onEditClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
+                        ) {
+                            Text("تکمیل")
+                        }
+                    }
+                    month.status == MonthStatus.AVAILABLE -> {
+                        Button(
+                            onClick = onEditClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                        ) {
+                            Text("پرداخت")
+                        }
                     }
                 }
             }
-            if ((month.status == MonthStatus.PAID) && (month.payment != null)) {
+            if (month.status == MonthStatus.PAID && month.payments.size == 1 && month.payment != null) {
                 val desc = month.payment.description ?: ""
                 if (desc.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(text = desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (month.payments.isNotEmpty() && (month.status == MonthStatus.PARTIAL || month.payments.size > 1)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    month.payments.forEach { p ->
+                        val methodShort = PaymentMethod.fromCode(p.paymentMethod).shortTitle
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPaymentEditClick(p) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${formatNumberAsPersian(p.amount)} ت • $methodShort",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    val desc = p.description ?: ""
+                                    if (desc.isNotBlank()) {
+                                        Text(
+                                            text = desc,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { onPaymentEditClick(p) }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "ویرایش پرداخت"
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

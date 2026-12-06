@@ -15,10 +15,12 @@ import com.oqba26.monthlypaymentapp.data.provider.DailyReconciliationCalculator
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReader
+import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
 import com.oqba26.monthlypaymentapp.data.remote.VoiceSearchService
 import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
+import com.oqba26.monthlypaymentapp.ui.screens.buildDescriptionWithSurplus
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
 import com.oqba26.monthlypaymentapp.utils.getCurrentCollectionCycle
@@ -158,13 +160,24 @@ class PersonViewModel @Inject constructor(
                     localPersonRepository.getAllPaymentsFlow(),
                     _selectedYear,
                     _currentCategory,
-                    settingsRepository.salaryCycleOverridesFlow,
-                ) { persons, allPayments, year, category, cycleOverrides ->
+                    combine(
+                        settingsRepository.defaultPaymentAmountFlow,
+                        settingsRepository.salaryCycleOverridesFlow
+                    ) { defaultAmount, overrides -> defaultAmount to overrides },
+                ) { persons, allPayments, year, category, settingsPair ->
+                    val (defaultPaymentAmount, cycleOverrides) = settingsPair
                     val person = persons.find { (id) -> id == personId }
                     val personCategory = person?.category ?: category
                     val isMosque = (personCategory == "mosque")
                     val paymentsForPersonInYear = allPayments.filter {
                         (it.personId == personId) && (it.shamsiYear == year) && (it.category == personCategory)
+                    }
+                    val commitment = if (isMosque || person == null || person.isAnonymous) {
+                        0.0
+                    } else if (person.monthlyCommitment > 0.0) {
+                        person.monthlyCommitment
+                    } else {
+                        defaultPaymentAmount
                     }
                     val currentYear = getCurrentShamsiYear()
                     val currentMonth = getCurrentShamsiMonth()
@@ -176,14 +189,25 @@ class PersonViewModel @Inject constructor(
                         currentDay = currentDay
                     )
                     val monthStates = (1..12).map { month ->
-                        val payment = paymentsForPersonInYear.find { it.shamsiMonth == month }
-                        
+                        val monthPayments = paymentsForPersonInYear
+                            .filter { it.shamsiMonth == month }
+                            .sortedByDescending { DailyReconciliationCalculator.effectivePaymentTimeMillis(it) }
+                        val payment = monthPayments.firstOrNull()
+                        val paidAmount = monthPayments.sumOf { it.amount }
+                        val remainingAmount = PaymentCommitmentHelper.calculateMonthRemaining(commitment, paidAmount)
+
                         // بررسی شروع تعهد
                         val isBeforeCommitment = (person != null) &&
                             ((year < person.startYear) || (year == person.startYear && month < person.startMonth))
 
                         val status = when {
-                            payment != null -> MonthStatus.PAID
+                            monthPayments.isNotEmpty() -> {
+                                if (!isMosque && commitment > 0.0 && remainingAmount > 0.0) {
+                                    MonthStatus.PARTIAL
+                                } else {
+                                    MonthStatus.PAID
+                                }
+                            }
                             isMosque -> {
                                 if (year == currentYear && month == currentMonth) {
                                     MonthStatus.AVAILABLE
@@ -197,7 +221,15 @@ class PersonViewModel @Inject constructor(
                             month > currentMonth || (month == currentMonth && !isSalaryCurrentMonthOpen) -> MonthStatus.FUTURE_MONTH
                             else -> MonthStatus.AVAILABLE
                         }
-                        MonthUiModel(month, payment, status)
+                        MonthUiModel(
+                            month = month,
+                            payment = payment,
+                            status = status,
+                            payments = monthPayments,
+                            paidAmount = paidAmount,
+                            commitmentAmount = commitment,
+                            remainingAmount = remainingAmount
+                        )
                     }
                     PersonDetailUiState(person, year, monthStates)
                 }
@@ -286,7 +318,24 @@ class PersonViewModel @Inject constructor(
                     .toList()
 
                 val uiModels = activePersons.map { person ->
-                    val hasPaid = relevantPayments.any { it.personId == person.id }
+                    val personTargetMonthPayments = relevantPayments.filter { it.personId == person.id }
+                    val personCommitment = if (category == "mosque" || person.isAnonymous) {
+                        0.0
+                    } else if (person.monthlyCommitment > 0.0) {
+                        person.monthlyCommitment
+                    } else {
+                        defaultPaymentAmount
+                    }
+                    val currentMonthPaidAmount = personTargetMonthPayments.sumOf { it.amount }
+                    val currentMonthRemainingAmount = PaymentCommitmentHelper.calculateMonthRemaining(
+                        commitmentAmount = personCommitment,
+                        paidAmount = currentMonthPaidAmount
+                    )
+                    val hasPaid = PaymentCommitmentHelper.isMonthSettled(
+                        commitmentAmount = personCommitment,
+                        paidAmount = currentMonthPaidAmount,
+                        hasAnyPayment = personTargetMonthPayments.isNotEmpty()
+                    )
 
                     val personCyclePayments = categoryPayments.filter {
                         it.personId == person.id && isTimestampInCurrentCycle(
@@ -298,35 +347,59 @@ class PersonViewModel @Inject constructor(
                     val lastPaymentTime = latestPayment?.let { if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp }
                     val lastPaymentAmount = if (personCyclePayments.isNotEmpty()) personCyclePayments.sumOf { it.amount } else null
                     
-                    val unpaidResult = if (category == "mosque" || person.isAnonymous) {
-                        Triple(0, 0.0, emptyList<String>() to emptyList())
-                    } else {
-                        // Salary logic
-                        val debtYear = targetYear
-                        val debtStartMonth = when {
-                            person.startYear > debtYear -> targetMonth + 1
-                            person.startYear == debtYear -> person.startMonth
-                            else -> 1
-                        }
-
-                        val unpaid = if (debtStartMonth <= targetMonth) {
-                            (debtStartMonth..targetMonth).filter { m ->
-                                allPayments.none {
-                                    it.personId == person.id &&
-                                        it.shamsiYear == debtYear &&
-                                        it.shamsiMonth == m &&
-                                        it.category == category
-                                }
-                            }
+                    val (debtCount, totalDebtAmount, unpaidMonthsNames, unpaidMonths, unpaidMonthRemainingAmounts) =
+                        if (category == "mosque" || person.isAnonymous) {
+                            UnpaidCalculationResult(0, 0.0, emptyList(), emptyList(), emptyMap())
                         } else {
-                            emptyList()
-                        }
-                        val amountPerMonth = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount
-                        Triple(unpaid.size, unpaid.size * amountPerMonth, unpaid.map { getPersianMonthName(it) } to unpaid)
-                    }
+                            // Salary logic
+                            val debtYear = targetYear
+                            val debtStartMonth = when {
+                                person.startYear > debtYear -> targetMonth + 1
+                                person.startYear == debtYear -> person.startMonth
+                                else -> 1
+                            }
 
-                    val (debtCount, totalDebtAmount, unpaidData) = unpaidResult
-                    val (unpaidMonthsNames, unpaidMonths) = unpaidData
+                            val amountPerMonth = personCommitment
+                            val unpaidEntries = if (debtStartMonth <= targetMonth) {
+                                (debtStartMonth..targetMonth).mapNotNull { m ->
+                                    val paidForMonth = allPayments
+                                        .filter {
+                                            it.personId == person.id &&
+                                                it.shamsiYear == debtYear &&
+                                                it.shamsiMonth == m &&
+                                                it.category == category
+                                        }
+                                        .sumOf { it.amount }
+                                    if (amountPerMonth > 0.0) {
+                                        val remaining = PaymentCommitmentHelper.calculateMonthRemaining(amountPerMonth, paidForMonth)
+                                        if (remaining > 0.0) {
+                                            val label = if (paidForMonth > 0.0) {
+                                                "${getPersianMonthName(m)} (باقیمانده)"
+                                            } else {
+                                                getPersianMonthName(m)
+                                            }
+                                            Triple(m, remaining, label)
+                                        } else {
+                                            null
+                                        }
+                                    } else if (paidForMonth <= 0.0) {
+                                        Triple(m, 0.0, getPersianMonthName(m))
+                                    } else {
+                                        null
+                                    }
+                                }
+                            } else {
+                                emptyList()
+                            }
+
+                            UnpaidCalculationResult(
+                                debtCount = unpaidEntries.size,
+                                totalDebtAmount = unpaidEntries.sumOf { it.second },
+                                unpaidMonthsNames = unpaidEntries.map { it.third },
+                                unpaidMonths = unpaidEntries.map { it.first },
+                                unpaidMonthRemainingAmounts = unpaidEntries.associate { it.first to it.second }
+                            )
+                        }
 
                     val displayName = if (person.isAnonymous && category == "mosque") {
                         "خیر ناشناس (${person.name})"
@@ -347,6 +420,9 @@ class PersonViewModel @Inject constructor(
                         monthlyCommitment = person.monthlyCommitment,
                         unpaidMonthsNames = unpaidMonthsNames,
                         unpaidMonths = unpaidMonths,
+                        unpaidMonthRemainingAmounts = unpaidMonthRemainingAmounts,
+                        currentMonthPaidAmount = currentMonthPaidAmount,
+                        currentMonthRemainingAmount = currentMonthRemainingAmount,
                         needsSync = person.needsSync,
                         lastPaymentTime = lastPaymentTime,
                         lastPaymentAmount = lastPaymentAmount
@@ -364,6 +440,7 @@ class PersonViewModel @Inject constructor(
                 )
 
                 updateDashboard(
+                    paidCount = uiModels.count { it.hasPaidThisMonth },
                     totalPersonCount = uiModels.size,
                     paymentsThisMonth = relevantPayments,
                     categoryPayments = categoryPayments,
@@ -599,32 +676,15 @@ class PersonViewModel @Inject constructor(
                     }
                     val category = _currentCategory.value
 
-                    val existing = if (!isMosque) {
-                        localPersonRepository.getAllPayments().find {
-                            it.personId == event.personId && it.shamsiYear == targetYear && it.shamsiMonth == targetMonth && it.category == category
-                        }
-                    } else null
-
-                    if (existing != null) {
-                        val updated = existing.copy(
-                            amount = event.amount,
-                            description = event.description,
-                            paymentMethod = event.paymentMethod,
-                            createdAt = existing.createdAt ?: existing.timestamp,
-                            timestamp = System.currentTimeMillis()
-                        )
-                        localPersonRepository.insertPaymentLocally(updated)
-                    } else {
-                        val record = createPaymentRecord(
-                            personId = event.personId,
-                            month = targetMonth,
-                            year = targetYear,
-                            amount = event.amount,
-                            description = event.description,
-                            paymentMethod = event.paymentMethod
-                        ).copy(category = category)
-                        localPersonRepository.insertPaymentLocally(record)
-                    }
+                    val record = createPaymentRecord(
+                        personId = event.personId,
+                        month = targetMonth,
+                        year = targetYear,
+                        amount = event.amount,
+                        description = event.description,
+                        paymentMethod = event.paymentMethod
+                    ).copy(category = category)
+                    localPersonRepository.insertPaymentLocally(record)
                 }
 
                 is PersonScreenEvent.SelectPerson -> {
@@ -687,32 +747,15 @@ class PersonViewModel @Inject constructor(
                 is PersonScreenEvent.AddPaymentForMonth -> {
                     val person = localPersonRepository.getAllPersonsFlow().first().find { it.id == event.personId }
                     val category = person?.category ?: _currentCategory.value
-                    val existing = if (category != "mosque") {
-                        localPersonRepository.getAllPayments().find {
-                            it.personId == event.personId && it.shamsiYear == event.year && it.shamsiMonth == event.month && it.category == category
-                        }
-                    } else null
-
-                    if (existing != null) {
-                        val updated = existing.copy(
-                            amount = event.amount,
-                            description = event.description,
-                            paymentMethod = event.paymentMethod,
-                            createdAt = existing.createdAt ?: existing.timestamp,
-                            timestamp = System.currentTimeMillis()
-                        )
-                        localPersonRepository.insertPaymentLocally(updated)
-                    } else {
-                        val record = createPaymentRecord(
-                            personId = event.personId,
-                            month = event.month,
-                            year = event.year,
-                            amount = event.amount,
-                            description = event.description,
-                            paymentMethod = event.paymentMethod
-                        ).copy(category = category)
-                        localPersonRepository.insertPaymentLocally(record)
-                    }
+                    val record = createPaymentRecord(
+                        personId = event.personId,
+                        month = event.month,
+                        year = event.year,
+                        amount = event.amount,
+                        description = event.description,
+                        paymentMethod = event.paymentMethod
+                    ).copy(category = category)
+                    localPersonRepository.insertPaymentLocally(record)
                 }
 
                 is PersonScreenEvent.UpdatePayment -> {
@@ -727,29 +770,7 @@ class PersonViewModel @Inject constructor(
                 }
 
                 is PersonScreenEvent.DeletePayment -> {
-                    val localMatches = if (event.payment.category != "mosque") {
-                        localPersonRepository.getAllPayments().filter {
-                            it.personId == event.payment.personId &&
-                            it.shamsiYear == event.payment.shamsiYear &&
-                            it.shamsiMonth == event.payment.shamsiMonth &&
-                            it.category == event.payment.category
-                        }
-                    } else emptyList()
-
-                    val serverMatches = if (event.payment.category != "mosque") {
-                        networkRepository.getPaymentsFlow().first().filter {
-                            it.personId == event.payment.personId &&
-                            it.shamsiYear == event.payment.shamsiYear &&
-                            it.shamsiMonth == event.payment.shamsiMonth &&
-                            it.category == event.payment.category
-                        }
-                    } else emptyList()
-
-                    val allIdsToDelete = (localMatches.map { it.id } + serverMatches.map { it.id } + event.payment.id).distinct()
-
-                    allIdsToDelete.forEach { paymentId ->
-                        localPersonRepository.deletePaymentLocally(paymentId)
-                    }
+                    localPersonRepository.deletePaymentLocally(event.payment.id)
                     _toastMessage.emit("پرداخت با موفقیت حذف شد")
                 }
 
@@ -777,46 +798,76 @@ class PersonViewModel @Inject constructor(
                     try {
                         val person = localPersonRepository.getAllPersonsFlow().first().find { it.id == event.personId }
                         val category = person?.category ?: _currentCategory.value
+                        val commitment = if (category == "mosque") {
+                            0.0
+                        } else {
+                            val personCommitment = person?.monthlyCommitment ?: 0.0
+                            if (personCommitment > 0.0) personCommitment else defaultPaymentAmountFlow.first()
+                        }
                         val currentMonth = getCurrentShamsiMonth()
                         val currentYear = getCurrentShamsiYear()
                         val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
                         val allPayments = localPersonRepository.getAllPayments()
 
-                        event.months.forEach { month ->
+                        val resolvedMonthAmounts: List<Pair<Int, Double>> = if (event.monthAmounts.isNotEmpty()) {
+                            event.monthAmounts.entries
+                                .filter { it.value > 0.0 }
+                                .sortedBy { it.key }
+                                .map { it.key to it.value }
+                        } else {
+                            val sortedMonths = event.months.distinct().sorted()
+                            val surplusTargetMonth = sortedMonths.lastOrNull()
+                            sortedMonths.mapNotNull { month ->
+                                val monthAmount = if (month == surplusTargetMonth && event.surplusAmount > 0.0) {
+                                    event.amount + event.surplusAmount
+                                } else {
+                                    event.amount
+                                }
+                                if (monthAmount > 0.0) month to monthAmount else null
+                            }
+                        }
+
+                        resolvedMonthAmounts.forEach { (month, monthAmount) ->
                             val monthName = getPersianMonthName(month)
                             val isCurrentMonth = (month == currentMonth) && (event.year == currentYear)
-                            val description = if (isCurrentMonth) {
-                                "پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+                            val alreadyPaid = if (category != "mosque") {
+                                allPayments
+                                    .filter {
+                                        it.personId == event.personId &&
+                                            it.shamsiYear == event.year &&
+                                            it.shamsiMonth == month &&
+                                            it.category == category
+                                    }
+                                    .sumOf { it.amount }
+                            } else 0.0
+
+                            val remainingCommitment = if (commitment > 0.0) {
+                                (commitment - alreadyPaid).coerceAtLeast(0.0)
                             } else {
-                                "پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
+                                0.0
                             }
 
-                            val existing = if (category != "mosque") {
-                                allPayments.find {
-                                    it.personId == event.personId && it.shamsiYear == event.year && it.shamsiMonth == month && it.category == category
-                                }
-                            } else null
-
-                            if (existing != null) {
-                                val updated = existing.copy(
-                                    amount = event.amount,
-                                    description = description,
-                                    paymentMethod = event.paymentMethod,
-                                    createdAt = existing.createdAt ?: existing.timestamp,
-                                    timestamp = System.currentTimeMillis()
-                                )
-                                localPersonRepository.insertPaymentLocally(updated)
-                            } else {
-                                val record = createPaymentRecord(
-                                    personId = event.personId,
-                                    month = month,
-                                    year = event.year,
-                                    amount = event.amount,
-                                    description = description,
-                                    paymentMethod = event.paymentMethod
-                                ).copy(category = category)
-                                localPersonRepository.insertPaymentLocally(record)
+                            val baseDescription = when {
+                                alreadyPaid > 0.0 && isCurrentMonth ->
+                                    "تکمیل پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+                                alreadyPaid > 0.0 ->
+                                    "تکمیل پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
+                                isCurrentMonth ->
+                                    "پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+                                else ->
+                                    "پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
                             }
+                            val description = buildDescriptionWithSurplus(baseDescription, monthAmount, remainingCommitment)
+
+                            val record = createPaymentRecord(
+                                personId = event.personId,
+                                month = month,
+                                year = event.year,
+                                amount = monthAmount,
+                                description = description,
+                                paymentMethod = event.paymentMethod
+                            ).copy(category = category)
+                            localPersonRepository.insertPaymentLocally(record)
                         }
                     } catch (_: Exception) {
                         _toastMessage.emit("خطا در ثبت پرداخت‌های دسته جمعی")
@@ -919,13 +970,13 @@ class PersonViewModel @Inject constructor(
     }
 
     private fun updateDashboard(
+        paidCount: Int,
         totalPersonCount: Int,
         paymentsThisMonth: List<PaymentRecord>,
         categoryPayments: List<PaymentRecord>,
         cycleReports: List<CycleFinancialReport>,
         cycleOverrides: Map<CollectionCycleKey, Long> = emptyMap()
     ) {
-        val paidCount = paymentsThisMonth.map { it.personId }.distinct().size
         val totalIncome = paymentsThisMonth.sumOf { it.amount }
         val cyclePayments = categoryPayments.filter { payment ->
             val time = if ((payment.createdAt ?: 0L) > 0L) payment.createdAt!! else payment.timestamp
@@ -947,6 +998,14 @@ class PersonViewModel @Inject constructor(
             progress = progress
         )
     }
+
+    private data class UnpaidCalculationResult(
+        val debtCount: Int,
+        val totalDebtAmount: Double,
+        val unpaidMonthsNames: List<String>,
+        val unpaidMonths: List<Int>,
+        val unpaidMonthRemainingAmounts: Map<Int, Double>,
+    )
 
     private fun createPaymentRecord(
         personId: String,

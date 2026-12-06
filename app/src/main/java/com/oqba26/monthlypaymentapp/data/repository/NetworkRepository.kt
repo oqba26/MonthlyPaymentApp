@@ -8,6 +8,7 @@ import com.oqba26.monthlypaymentapp.data.model.AuthResponse
 import com.oqba26.monthlypaymentapp.data.model.DeviceRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
+import com.oqba26.monthlypaymentapp.data.provider.DefaultCommitmentResolver
 import com.oqba26.monthlypaymentapp.data.remote.ApiClient
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
@@ -34,6 +35,7 @@ class NetworkRepository(
 
     companion object {
         const val APP_SETTING_SALARY_CYCLE_OVERRIDES = "salary_cycle_overrides"
+        const val APP_SETTING_DEFAULT_PAYMENT_AMOUNT = "default_payment_amount"
     }
 
     private val pocketBase = ApiClient.pocketBase
@@ -289,7 +291,7 @@ class NetworkRepository(
             _paymentsFlow.value = payments
 
             refreshDevicesOnly()
-            refreshAppSettings()
+            refreshAppSettings(persons, payments)
             _hasServerData.value = true
 
             Log.d("PocketBase", "Refresh Success: ${persons.size} persons, ${payments.size} payments, ${_devicesFlow.value.size} devices")
@@ -302,22 +304,77 @@ class NetworkRepository(
         }
     }
 
-    private suspend fun refreshAppSettings() {
+    private suspend fun refreshAppSettings(
+        persons: List<Person>,
+        payments: List<PaymentRecord>,
+    ) {
         val records = try {
             pocketBase.getAllRecords<AppSettingRecord>("app_settings")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("PocketBase", "Failed to fetch app_settings: ${e.message}")
+            null
+        }
+
+        if (records != null) {
+            val overrideRecord = records.find { it.key == APP_SETTING_SALARY_CYCLE_OVERRIDES }
+            val overrides = if (overrideRecord != null) {
+                decodeCycleOverrides(overrideRecord.value)
+            } else {
+                emptyMap()
+            }
+            settingsRepository?.saveSalaryCycleOverrides(overrides)
+        }
+
+        val settingsRepo = settingsRepository ?: return
+        if (settingsRepo.isDefaultPaymentAmountPendingSync()) {
+            val localAmount = settingsRepo.getSavedDefaultPaymentAmount()
+            if (localAmount != null && localAmount > 0.0) {
+                if (saveDefaultPaymentAmount(localAmount)) {
+                    settingsRepo.setDefaultPaymentAmountPendingSync(false)
+                }
+                return
+            }
+        }
+
+        val serverRecord = records?.find { it.key == APP_SETTING_DEFAULT_PAYMENT_AMOUNT }
+        val explicitServerAmount = DefaultCommitmentResolver.parsePositiveAmount(serverRecord?.value)
+        if (explicitServerAmount != null) {
+            settingsRepo.saveDefaultPaymentAmount(explicitServerAmount)
             return
         }
-        val overrideRecord = records.find { it.key == APP_SETTING_SALARY_CYCLE_OVERRIDES }
-        val overrides = if (overrideRecord != null) {
-            decodeCycleOverrides(overrideRecord.value)
-        } else {
-            emptyMap()
+
+        val inferredAmount = DefaultCommitmentResolver.inferFromServerPayments(persons, payments)
+        if (inferredAmount != null && inferredAmount > 0.0) {
+            settingsRepo.saveDefaultPaymentAmount(inferredAmount)
+            if (records != null) {
+                saveDefaultPaymentAmount(inferredAmount)
+            }
         }
-        settingsRepository?.saveSalaryCycleOverrides(overrides)
+    }
+
+    suspend fun saveDefaultPaymentAmount(amount: Double): Boolean {
+        if (amount <= 0.0) return false
+        return try {
+            val encoded = if (amount % 1.0 == 0.0) amount.toLong().toString() else amount.toString()
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_DEFAULT_PAYMENT_AMOUNT,
+                value = encoded,
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_DEFAULT_PAYMENT_AMOUNT'",
+                body = payload
+            )
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("PocketBase", "saveDefaultPaymentAmount error", e)
+            false
+        }
     }
 
     suspend fun saveSalaryCycleOverrides(overrides: Map<CollectionCycleKey, Long>): Boolean {
