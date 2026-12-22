@@ -14,9 +14,12 @@ import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinato
 import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
 import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
+import com.oqba26.monthlypaymentapp.utils.getDeviceHardwareId
+import com.oqba26.monthlypaymentapp.utils.getDeviceModelName
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,7 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -63,17 +66,23 @@ class SettingsViewModel @Inject constructor(
     val cardNumbers: StateFlow<List<String>> = settingsRepository.cardNumbersFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val currentDeviceId: String by lazy { getDeviceHardwareId(context) }
+
     val isOperatorMode: StateFlow<Boolean> = settingsRepository.isOperatorModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = false)
-
-    val adminPin: StateFlow<String> = settingsRepository.adminPinFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "1234")
 
     val isMasterDevice: StateFlow<Boolean> = settingsRepository.isMasterDeviceFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = false)
 
-    val masterKey: StateFlow<String> = settingsRepository.masterKeyFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SettingsRepository.DEFAULT_MASTER_KEY)
+    val isServerAdmin: StateFlow<Boolean> = combine(
+        settingsRepository.isMasterDeviceFlow,
+        networkRepository.getDevicesFlow(),
+    ) { isMaster, devices ->
+        isMaster || devices.any { it.deviceId == currentDeviceId && it.isAdmin }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = false)
+
+    val isDefaultMasterKeyActive: StateFlow<Boolean> = settingsRepository.isDefaultMasterKeyActiveFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = false)
 
     val realtimeNotificationsEnabled: StateFlow<Boolean> = settingsRepository.realtimeNotificationsEnabledFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue = true)
@@ -87,6 +96,10 @@ class SettingsViewModel @Inject constructor(
     fun setCurrentMonthEarlyOpen(enabled: Boolean) {
         if (_isUpdatingEarlyOpen.value) return
         viewModelScope.launch {
+            if (!canModifyAdminSettings()) {
+                _toastMessage.emit("دسترسی مجاز نیست")
+                return@launch
+            }
             val currentDay = getCurrentShamsiDay()
             if (currentDay >= CYCLE_START_DAY) {
                 _toastMessage.emit("ماه جاری از روز ۲۸م به صورت خودکار باز است.")
@@ -155,40 +168,70 @@ class SettingsViewModel @Inject constructor(
             val isMaster = settingsRepository.isMasterDeviceFlow.first()
             networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
             paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
-
-            // همگام‌سازی زنده با رکوردهای سرور
-            networkRepository.getDevicesFlow().collectLatest { devices ->
-                val myDevice = devices.find { (_, dId) -> dId == deviceId }
-                if (myDevice != null) {
-                    val currentIsMaster = settingsRepository.isMasterDeviceFlow.first()
-                    if (!currentIsMaster) {
-                        // اگر دستگاه مستر نیست، وضعیتش از سرور خوانده می‌شود
-                        val shouldBeOperator = !myDevice.isAdmin
-                        settingsRepository.setOperatorMode(shouldBeOperator)
-                        settingsRepository.setAllowOperatorBackup(myDevice.allowBackup)
-                        settingsRepository.setAllowOperatorLogout(myDevice.allowLogout)
-                    }
-                }
-            }
         }
     }
 
-    fun verifyAndActivateMasterDevice(enteredKey: String, currentDeviceId: String, currentDeviceName: String) {
-        viewModelScope.launch {
-            if (enteredKey == masterKey.value) {
-                settingsRepository.setMasterDevice(isMaster = true, currentDeviceId)
-                settingsRepository.setOperatorMode(false)
-                networkRepository.registerOrUpdateCurrentDevice(currentDeviceId, currentDeviceName, isMaster = true)
-                paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
-                _toastMessage.emit("این دستگاه به عنوان دستگاه مدیر ارشد تأیید و فعال شد")
-            } else {
-                _toastMessage.emit("رمز ارشد (Master Key) نادرست است")
-            }
+    /**
+     * تأیید رمز ارشد در برابر هش ثبت‌شده روی سرور و ارتقای این دستگاه به مدیر ارشد.
+     * در صورت موفقیت `null` و در غیر این صورت متن خطا را برمی‌گرداند.
+     */
+    suspend fun verifyAndActivateMasterDevice(
+        enteredKey: String,
+        currentDeviceId: String,
+        currentDeviceName: String,
+    ): String? {
+        if (enteredKey.isBlank()) return "رمز ارشد نمی‌تواند خالی باشد"
+
+        val serverLookup = networkRepository.fetchMasterKeyHashFromServer()
+        if (serverLookup is NetworkRepository.MasterKeyLookupResult.NetworkError) {
+            return "امکان تأیید با سرور وجود ندارد؛ اتصال اینترنت را بررسی کنید"
         }
+
+        val serverHash = (serverLookup as NetworkRepository.MasterKeyLookupResult.Loaded).hash
+        if (serverHash != null) {
+            if (!SecurityHashUtils.verifySecret(enteredKey, serverHash)) {
+                return "رمز ارشد (Master Key) نادرست است"
+            }
+            settingsRepository.saveMasterKeyHash(serverHash)
+        } else {
+            val devicesLookup = networkRepository.fetchDevicesFromServer()
+            if (devicesLookup is NetworkRepository.DevicesLookupResult.NetworkError) {
+                return "امکان بررسی وضعیت دستگاه‌ها از سرور وجود ندارد"
+            }
+            val devices = (devicesLookup as NetworkRepository.DevicesLookupResult.Loaded).devices
+            val hasAnyServerAdmin = devices.any { it.isAdmin }
+            if (hasAnyServerAdmin) {
+                return "رمز ارشد هنوز روی سرور ثبت نشده است؛ ابتدا برنامه را روی دستگاه مدیر کل باز کنید یا رمز ارشد را تنظیم نمایید"
+            }
+
+            val localHash = settingsRepository.getOrMigrateMasterKeyHash()
+            val validFirstSetup = if (localHash != null) {
+                SecurityHashUtils.verifySecret(enteredKey, localHash)
+            } else {
+                enteredKey == SettingsRepository.DEFAULT_MASTER_KEY
+            }
+            if (!validFirstSetup) {
+                return "رمز ارشد (Master Key) نادرست است"
+            }
+
+            val hashToStore = localHash ?: SecurityHashUtils.hashSecret(enteredKey)
+            if (!networkRepository.saveMasterKeyHash(hashToStore)) {
+                return "خطا در ثبت رمز ارشد روی سرور؛ دوباره تلاش کنید"
+            }
+            settingsRepository.saveMasterKeyHash(hashToStore)
+        }
+
+        settingsRepository.setMasterDevice(isMaster = true, currentDeviceId)
+        settingsRepository.setOperatorMode(false)
+        networkRepository.registerOrUpdateCurrentDevice(currentDeviceId, currentDeviceName, isMaster = true)
+        paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
+        _toastMessage.emit("این دستگاه به عنوان دستگاه مدیر ارشد تأیید و فعال شد")
+        return null
     }
 
     fun toggleDeviceAdmin(device: DeviceRecord) {
         viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
             val newAdmin = !device.isAdmin
             networkRepository.updateDevicePermissions(device.id, isAdmin = newAdmin, allowBackup = device.allowBackup, allowLogout = device.allowLogout)
             val name = device.deviceName.ifBlank { "دستگاه" }
@@ -198,6 +241,7 @@ class SettingsViewModel @Inject constructor(
 
     fun toggleDeviceBackup(device: DeviceRecord) {
         viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
             val newBackup = !device.allowBackup
             networkRepository.updateDevicePermissions(device.id, isAdmin = device.isAdmin, allowBackup = newBackup, allowLogout = device.allowLogout)
             val name = device.deviceName.ifBlank { "دستگاه" }
@@ -207,6 +251,7 @@ class SettingsViewModel @Inject constructor(
 
     fun toggleDeviceLogout(device: DeviceRecord) {
         viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
             val newLogout = !device.allowLogout
             networkRepository.updateDevicePermissions(device.id, isAdmin = device.isAdmin, allowBackup = device.allowBackup, allowLogout = newLogout)
             val name = device.deviceName.ifBlank { "دستگاه" }
@@ -216,45 +261,100 @@ class SettingsViewModel @Inject constructor(
 
     fun deleteDevice(device: DeviceRecord) {
         viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
             networkRepository.deleteDeviceRecord(device.id)
             _toastMessage.emit("دستگاه از لیست حذف شد")
         }
     }
 
-    fun deactivateMasterDevice() {
+    fun deactivateMasterDevice(currentDeviceId: String, currentDeviceName: String) {
         viewModelScope.launch {
             settingsRepository.setMasterDevice(isMaster = false)
+            val synced = networkRepository.demoteCurrentDeviceAdmin(currentDeviceId, currentDeviceName)
+            if (synced) {
+                settingsRepository.setOperatorMode(true)
+            }
+            paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
             _toastMessage.emit("وضعیت مدیر ارشد از این دستگاه لغو شد")
         }
     }
 
-    fun changeMasterKey(oldKey: String, newKey: String) {
+    /**
+     * تغییر رمز ارشد و ذخیره هش نمک‌دار آن روی سرور برای اعتبارسنجی مشترک در همه‌ی دستگاه‌ها.
+     */
+    suspend fun changeMasterKey(oldKey: String, newKey: String): String? {
+        if (!isMasterDevice.value) return "فقط دستگاه مدیر ارشد مجاز به تغییر رمز ارشد است"
+        if (newKey.length < 6) return "رمز ارشد جدید باید حداقل ۶ کاراکتر باشد"
+
+        val serverLookup = networkRepository.fetchMasterKeyHashFromServer()
+        if (serverLookup is NetworkRepository.MasterKeyLookupResult.NetworkError) {
+            return "امکان ارتباط با سرور برای تغییر رمز ارشد وجود ندارد"
+        }
+
+        val currentHash = (serverLookup as NetworkRepository.MasterKeyLookupResult.Loaded).hash
+            ?: settingsRepository.getOrMigrateMasterKeyHash()
+
+        val oldMatches = if (currentHash != null) {
+            SecurityHashUtils.verifySecret(oldKey, currentHash)
+        } else {
+            oldKey == SettingsRepository.DEFAULT_MASTER_KEY
+        }
+        if (!oldMatches) return "رمز ارشد فعلی نادرست است"
+
+        val newHash = SecurityHashUtils.hashSecret(newKey)
+        if (!networkRepository.saveMasterKeyHash(newHash)) {
+            return "خطا در ثبت رمز ارشد روی سرور؛ اتصال اینترنت را بررسی کنید"
+        }
+        settingsRepository.saveMasterKeyHash(newHash)
+        _toastMessage.emit("رمز ارشد با موفقیت به‌روزرسانی و همگام‌سازی شد")
+        return null
+    }
+
+    fun enableOperatorMode() {
         viewModelScope.launch {
-            if (oldKey != masterKey.value) {
-                _toastMessage.emit("رمز ارشد فعلی نادرست است")
-                return@launch
-            }
-            if (newKey.length < 4) {
-                _toastMessage.emit("رمز ارشد جدید باید حداقل ۴ کاراکتر باشد")
-                return@launch
-            }
-            settingsRepository.setMasterKey(newKey)
-            _toastMessage.emit("رمز ارشد با موفقیت به‌روزرسانی شد")
+            settingsRepository.setOperatorMode(true)
+            _toastMessage.emit("حالت اپراتور (محدود) فعال شد")
         }
     }
 
-    fun setOperatorMode(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsRepository.setOperatorMode(enabled)
-            _toastMessage.emit(if (enabled) "حالت اپراتور (محدود) فعال شد" else "حالت مدیریت فعال شد")
-        }
+    private suspend fun isServerAdminNow(): Boolean {
+        if (settingsRepository.isMasterDeviceFlow.first()) return true
+        val devices = networkRepository.getDevicesFlow().first()
+        return devices.any { it.deviceId == currentDeviceId && it.isAdmin }
     }
 
-    fun setAdminPin(newPin: String) {
-        viewModelScope.launch {
-            settingsRepository.setAdminPin(newPin)
-            _toastMessage.emit("رمز مدیریت با موفقیت تغییر یافت")
+    private suspend fun canModifyAdminSettings(): Boolean {
+        if (settingsRepository.isMasterDeviceFlow.first()) return true
+        if (settingsRepository.isOperatorModeFlow.first()) return false
+        val devices = networkRepository.getDevicesFlow().first()
+        return devices.isEmpty() || devices.any { it.deviceId == currentDeviceId && it.isAdmin }
+    }
+
+    suspend fun unlockAdminModeWithPin(enteredPin: String): String? {
+        if (!isServerAdminNow()) {
+            return "این دستگاه در پنل مدیر مجوز دسترسی مدیریت ندارد"
         }
+        if (!settingsRepository.verifyAdminPin(enteredPin)) {
+            return "رمز عبور اشتباه است"
+        }
+        settingsRepository.setOperatorMode(false)
+        _toastMessage.emit("حالت مدیریت فعال شد")
+        return null
+    }
+
+    suspend fun changeAdminPin(currentPin: String, newPin: String): String? {
+        if (!isServerAdminNow()) {
+            return "این دستگاه مجوز تغییر رمز مدیریت را ندارد"
+        }
+        if (!settingsRepository.verifyAdminPin(currentPin)) {
+            return "رمز فعلی اشتباه است"
+        }
+        if (newPin.length < 4) {
+            return "رمز جدید باید حداقل ۴ رقم باشد"
+        }
+        settingsRepository.setAdminPin(newPin)
+        _toastMessage.emit("رمز مدیریت با موفقیت تغییر یافت")
+        return null
     }
 
     fun saveReminderDay(day: String) {
@@ -271,6 +371,10 @@ class SettingsViewModel @Inject constructor(
 
     fun addCardNumber(cardNumber: String) {
         viewModelScope.launch {
+            if (!canModifyAdminSettings()) {
+                _toastMessage.emit("دسترسی مجاز نیست")
+                return@launch
+            }
             if (cardNumber.isBlank()) return@launch
             val current = cardNumbers.value.toMutableList()
             if (!current.contains(cardNumber)) {
@@ -283,6 +387,10 @@ class SettingsViewModel @Inject constructor(
 
     fun removeCardNumber(cardNumber: String) {
         viewModelScope.launch {
+            if (!canModifyAdminSettings()) {
+                _toastMessage.emit("دسترسی مجاز نیست")
+                return@launch
+            }
             val current = cardNumbers.value.toMutableList()
             if (current.remove(cardNumber)) {
                 settingsRepository.saveCardNumbers(current)
@@ -293,6 +401,10 @@ class SettingsViewModel @Inject constructor(
 
     fun saveDefaultPaymentAmount(amount: String) {
         viewModelScope.launch {
+            if (!canModifyAdminSettings()) {
+                _toastMessage.emit("دسترسی مجاز نیست")
+                return@launch
+            }
             val amountAsDouble = amount.toDoubleOrNull() ?: return@launch
             if (amountAsDouble <= 0.0) {
                 _toastMessage.emit("مبلغ پیش‌فرض باید بیشتر از صفر باشد")

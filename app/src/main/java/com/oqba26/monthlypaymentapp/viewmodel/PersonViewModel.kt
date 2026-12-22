@@ -44,9 +44,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -241,43 +243,53 @@ class PersonViewModel @Inject constructor(
         refreshPayamHesabIncomes()
         // ۱. منطق همگام‌سازی شبکه به دیتابیس محلی
         viewModelScope.launch {
-            settingsRepository.authTokenFlow.collectLatest { token ->
-                if (token != null) {
-                    networkRepository.observeRealtimeChanges()
+            settingsRepository.authTokenFlow
+                .map { it != null }
+                .distinctUntilChanged()
+                .collectLatest { isLoggedIn ->
+                    if (isLoggedIn) {
+                        val token = settingsRepository.authTokenFlow.first() ?: return@collectLatest
+                        networkRepository.setAuthToken(token)
+                        networkRepository.observeRealtimeChanges()
 
-                    coroutineScope {
-                        launch {
-                            combine(
-                                networkRepository.getPersonsFlow(),
-                                networkRepository.getPaymentsFlow(),
-                                networkRepository.hasServerDataFlow(),
-                            ) { persons, payments, hasServerData ->
-                                if (hasServerData) {
-                                    if (!snapshotTakenThisSession) {
-                                        // آخرین خط دفاع: قبل از اولین ادغام هر اجرا، وضعیت فعلی
-                                        // ذخیره می‌شود تا اگر با وجود همه‌ی محافظت‌ها چیزی خراب شد،
-                                        // کاربر بتواند از تنظیمات برش گرداند.
-                                        backupManager.createSnapshot(BackupManager.REASON_BEFORE_SYNC)
-                                        snapshotTakenThisSession = true
+                        coroutineScope {
+                            launch {
+                                combine(
+                                    networkRepository.getPersonsFlow(),
+                                    networkRepository.getPaymentsFlow(),
+                                    networkRepository.hasServerDataFlow(),
+                                ) { persons, payments, hasServerData ->
+                                    if (hasServerData) {
+                                        if (!snapshotTakenThisSession) {
+                                            // آخرین خط دفاع: قبل از اولین ادغام هر اجرا، وضعیت فعلی
+                                            // ذخیره می‌شود تا اگر با وجود همه‌ی محافظت‌ها چیزی خراب شد،
+                                            // کاربر بتواند از تنظیمات برش گرداند.
+                                            backupManager.createSnapshot(BackupManager.REASON_BEFORE_SYNC)
+                                            snapshotTakenThisSession = true
+                                        }
+                                        if (initialRealtimeSyncDone) {
+                                            paymentAlertSyncCoordinator.handleRealtimeServerSnapshot(persons, payments)
+                                        }
+                                        localPersonRepository.mergeFromServer(persons, payments)
+                                        initialRealtimeSyncDone = true
+                                        true
+                                    } else false
+                                }.collect { isUpdated ->
+                                    if (isUpdated) {
+                                        _toastMessage.emit("اطلاعات با سرور همگام‌سازی شد")
                                     }
-                                    if (initialRealtimeSyncDone) {
-                                        paymentAlertSyncCoordinator.handleRealtimeServerSnapshot(persons, payments)
-                                    }
-                                    localPersonRepository.mergeFromServer(persons, payments)
-                                    initialRealtimeSyncDone = true
-                                    true
-                                } else false
-                            }.collect { isUpdated ->
-                                if (isUpdated) {
-                                    _toastMessage.emit("اطلاعات با سرور همگام‌سازی شد")
                                 }
                             }
-                        }
-                    }
 
-                    networkRepository.refresh()
+                            launch {
+                                networkRepository.refresh()
+                            }
+                        }
+                    } else {
+                        initialRealtimeSyncDone = false
+                        snapshotTakenThisSession = false
+                    }
                 }
-            }
         }
 
         // ۲. منطق نمایش UI

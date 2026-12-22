@@ -95,4 +95,19 @@ object SyncMerger {
             deleteIds = emptyList() // هرگز رکوردهای محلی را به خاطر غیبت در سرور حذف نمی‌کنیم
         )
     }
+
+    /**
+     * شناسه‌هایی را برمی‌گرداند که به‌تازگی سینک شده‌اند و تا زمان دیده‌شدن در پاسخ سرور
+     * یا اتمام مهلت [graceMs] نباید به‌خاطر snapshot همزمان و قدیمیِ سرور حذف شوند.
+     */
+    fun activeRecentlySyncedIds(
+        entries: Map<String, Long>,
+        serverIds: Set<String>,
+        nowMs: Long,
+        graceMs: Long,
+    ): Set<String> = entries
+        .filter { (id, syncedAt) ->
+            id !in serverIds && nowMs >= syncedAt && (nowMs - syncedAt) < graceMs
+        }
+        .keys
 }

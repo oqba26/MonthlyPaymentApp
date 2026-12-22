@@ -17,6 +17,7 @@ import com.oqba26.monthlypaymentapp.data.sync.SyncMerger
 import kotlinx.coroutines.flow.Flow
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class LocalPersonRepository(
     private val personDao: PersonDao,
@@ -26,6 +27,8 @@ class LocalPersonRepository(
 ) {
     private val recentlyDeletedPaymentIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val recentlyDeletedPersonIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val recentlySyncedPersonIds = ConcurrentHashMap<String, Long>()
+    private val recentlySyncedPaymentIds = ConcurrentHashMap<String, Long>()
     // Reads
     fun getAllPersonsFlow(): Flow<List<Person>> = personDao.getAllPersonsFlow()
     fun getAllPaymentsFlow(): Flow<List<PaymentRecord>> = paymentDao.getAllPaymentsFlow()
@@ -67,27 +70,51 @@ class LocalPersonRepository(
             recentlyDeletedPaymentIds.removeAll { id -> payments.none { it.id == id } }
 
             // خودترمیمی: فقط رکوردهای محلی که نیاز به سینک دارند (آفلاین ایجاد شده‌اند) و در سرور نیستند ارسال شوند
+            val nowMs = System.currentTimeMillis()
             val serverPersonIds = persons.map { it.id }.toSet()
+            val syncedPersonGraceIds = SyncMerger.activeRecentlySyncedIds(
+                entries = recentlySyncedPersonIds,
+                serverIds = serverPersonIds,
+                nowMs = nowMs,
+                graceMs = RECENTLY_SYNCED_GRACE_MS
+            )
+            recentlySyncedPersonIds.keys.retainAll(syncedPersonGraceIds)
+
             val offlinePersons = localPersons.filter { it.needsSync && it.id !in serverPersonIds && it.id !in pendingIds }
             for (p in offlinePersons) {
                 personDao.insertAll(listOf(p))
                 syncQueueDao.insert(SyncQueue(entityId = p.id, type = SyncType.PERSON, operation = SyncOperation.INSERT))
             }
             // رکوردهایی که قبلاً سینک شده بودند ولی روی سرور حذف شده‌اند، از دیتابیس محلی هم حذف می‌شوند
-            val deletedPersonIds = localPersons.filter { !it.needsSync && it.id !in serverPersonIds && it.id !in pendingIds }.map { it.id }
+            val deletedPersonIds = localPersons
+                .filter { !it.needsSync && it.id !in serverPersonIds && it.id !in pendingIds && it.id !in syncedPersonGraceIds }
+                .map { it.id }
             if (deletedPersonIds.isNotEmpty()) {
                 personDao.deleteByIds(deletedPersonIds)
             }
 
             val deletedPersonIdSet = deletedPersonIds.toSet()
             val serverPaymentIds = payments.map { it.id }.toSet()
+            val syncedPaymentGraceIds = SyncMerger.activeRecentlySyncedIds(
+                entries = recentlySyncedPaymentIds,
+                serverIds = serverPaymentIds,
+                nowMs = nowMs,
+                graceMs = RECENTLY_SYNCED_GRACE_MS
+            )
+            recentlySyncedPaymentIds.keys.retainAll(syncedPaymentGraceIds)
+
             val offlinePayments = localPayments.filter { it.needsSync && it.id !in serverPaymentIds && it.id !in pendingIds }
             for (p in offlinePayments) {
                 paymentDao.insertAllPaymentRecords(listOf(p))
                 syncQueueDao.insert(SyncQueue(entityId = p.id, type = SyncType.PAYMENT, operation = SyncOperation.INSERT))
             }
             val deletedPaymentIds = localPayments
-                .filter { !it.needsSync && it.id !in pendingIds && (it.id !in serverPaymentIds || it.personId in deletedPersonIdSet) }
+                .filter {
+                    !it.needsSync &&
+                        it.id !in pendingIds &&
+                        it.id !in syncedPaymentGraceIds &&
+                        (it.id !in serverPaymentIds || it.personId in deletedPersonIdSet)
+                }
                 .map { it.id }
             if (deletedPaymentIds.isNotEmpty()) {
                 paymentDao.deleteByIds(deletedPaymentIds)
@@ -146,6 +173,10 @@ class LocalPersonRepository(
      *  - داده‌ی بازیابی‌شده هرگز به سرور نمی‌رفت، پس اولین سینکِ بعدی دوباره پاکش می‌کرد.
      */
     suspend fun restoreBackup(backupData: BackupData) {
+        recentlyDeletedPersonIds.clear()
+        recentlyDeletedPaymentIds.clear()
+        recentlySyncedPersonIds.clear()
+        recentlySyncedPaymentIds.clear()
         database.withTransaction {
             personDao.deleteAll()
             paymentDao.deleteAllPaymentRecords()
@@ -198,6 +229,7 @@ class LocalPersonRepository(
     }
 
     suspend fun deletePersonLocally(personId: String) {
+        recentlySyncedPersonIds.remove(personId)
         recentlyDeletedPersonIds.add(personId)
         database.withTransaction {
             personDao.deleteById(personId)
@@ -214,6 +246,7 @@ class LocalPersonRepository(
     }
 
     suspend fun deletePaymentLocally(paymentId: String) {
+        recentlySyncedPaymentIds.remove(paymentId)
         recentlyDeletedPaymentIds.add(paymentId)
         database.withTransaction {
             paymentDao.deleteById(paymentId)
@@ -229,6 +262,31 @@ class LocalPersonRepository(
     suspend fun getPendingSyncItems() = syncQueueDao.getAllPending()
     suspend fun removeSyncItem(item: SyncQueue) = syncQueueDao.delete(item)
 
+    /**
+     * ثبت پایان موفق سینک یک آیتم: آیتم از صف حذف می‌شود و اگر تغییری جدیدتر
+     * در صف باقی نمانده باشد، پرچم `needsSync` روی رکورد محلی پاک می‌گردد تا در آینده
+     * حذف‌های سرور باعث بازگشت اشتباهی رکورد نشوند.
+     */
+    suspend fun completeSyncItem(item: SyncQueue, nowMs: Long = System.currentTimeMillis()) {
+        database.withTransaction {
+            syncQueueDao.delete(item)
+            if (item.operation != SyncOperation.DELETE &&
+                syncQueueDao.countPendingForEntity(item.entityId, item.type) == 0
+            ) {
+                when (item.type) {
+                    SyncType.PERSON -> {
+                        personDao.markSynced(item.entityId)
+                        recentlySyncedPersonIds[item.entityId] = nowMs
+                    }
+                    SyncType.PAYMENT -> {
+                        paymentDao.markSynced(item.entityId)
+                        recentlySyncedPaymentIds[item.entityId] = nowMs
+                    }
+                }
+            }
+        }
+    }
+
     /** ثبت تلاش ناموفق روی آیتم صف — آیتم نگه داشته می‌شود تا دور بعد. */
     suspend fun recordSyncAttempt(itemId: String, attemptCount: Int, at: Long) =
         syncQueueDao.recordAttempt(itemId, attemptCount, at)
@@ -238,4 +296,8 @@ class LocalPersonRepository(
         database.withTransaction { items.forEach { syncQueueDao.delete(it) } }
     }
     suspend fun clearSyncQueue() = syncQueueDao.deleteAll()
+
+    private companion object {
+        const val RECENTLY_SYNCED_GRACE_MS = 15_000L
+    }
 }

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
 import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
 import com.oqba26.monthlypaymentapp.utils.encodeCycleOverrides
 import kotlinx.coroutines.flow.Flow
@@ -32,7 +33,9 @@ class SettingsRepository(context: Context) {
         val IGNORED_CONTACT_SUGGESTIONS = stringPreferencesKey("ignored_contact_suggestions")
         val IS_OPERATOR_MODE = booleanPreferencesKey("is_operator_mode")
         val ADMIN_PIN = stringPreferencesKey("admin_pin")
+        val ADMIN_PIN_HASH = stringPreferencesKey("admin_pin_hash")
         val MASTER_KEY = stringPreferencesKey("master_key")
+        val MASTER_KEY_HASH = stringPreferencesKey("master_key_hash")
         val IS_MASTER_DEVICE = booleanPreferencesKey("is_master_device")
         val MASTER_DEVICE_ID = stringPreferencesKey("master_device_id")
         val ALLOW_OPERATOR_BACKUP = booleanPreferencesKey("allow_operator_backup")
@@ -46,6 +49,7 @@ class SettingsRepository(context: Context) {
 
         const val FALLBACK_AMOUNT = 200000.0
         const val DEFAULT_FONT = "Estedad"
+        const val DEFAULT_ADMIN_PIN = "1234"
         const val DEFAULT_MASTER_KEY = "Admin@2026"
     }
 
@@ -146,24 +150,78 @@ class SettingsRepository(context: Context) {
         it[IS_OPERATOR_MODE] ?: false
     }
 
-    val adminPinFlow: Flow<String> = dataStore.data.map {
-        it[ADMIN_PIN] ?: "1234"
+    val isDefaultMasterKeyActiveFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        val hash = prefs[MASTER_KEY_HASH]
+        val legacyPlain = prefs[MASTER_KEY]
+        when {
+            hash != null -> SecurityHashUtils.verifySecret(DEFAULT_MASTER_KEY, hash)
+            legacyPlain != null -> legacyPlain == DEFAULT_MASTER_KEY
+            else -> true
+        }
     }
 
     suspend fun setOperatorMode(isOperator: Boolean) {
         dataStore.edit { it[IS_OPERATOR_MODE] = isOperator }
     }
 
+    suspend fun verifyAdminPin(enteredPin: String): Boolean {
+        val prefs = dataStore.data.first()
+        val storedHash = prefs[ADMIN_PIN_HASH]
+        if (storedHash != null) {
+            return SecurityHashUtils.verifySecret(enteredPin, storedHash)
+        }
+        val legacyPin = prefs[ADMIN_PIN]
+        if (legacyPin != null) {
+            val matches = enteredPin == legacyPin
+            // مهاجرت خودکار رمز متنی قدیمی به هش نمک‌دار
+            dataStore.edit {
+                it[ADMIN_PIN_HASH] = SecurityHashUtils.hashSecret(legacyPin)
+                it.remove(ADMIN_PIN)
+            }
+            return matches
+        }
+        return enteredPin == DEFAULT_ADMIN_PIN
+    }
+
     suspend fun setAdminPin(pin: String) {
-        dataStore.edit { it[ADMIN_PIN] = pin }
+        val hash = SecurityHashUtils.hashSecret(pin)
+        dataStore.edit {
+            it[ADMIN_PIN_HASH] = hash
+            it.remove(ADMIN_PIN)
+        }
     }
 
     val isMasterDeviceFlow: Flow<Boolean> = dataStore.data.map {
         it[IS_MASTER_DEVICE] ?: false
     }
 
-    val masterKeyFlow: Flow<String> = dataStore.data.map {
-        it[MASTER_KEY] ?: DEFAULT_MASTER_KEY
+    val masterKeyHashFlow: Flow<String?> = dataStore.data.map {
+        it[MASTER_KEY_HASH]
+    }
+
+    suspend fun saveMasterKeyHash(hash: String) {
+        dataStore.edit {
+            it[MASTER_KEY_HASH] = hash
+            it.remove(MASTER_KEY)
+        }
+    }
+
+    /**
+     * اگر قبلاً رمز ارشد به‌صورت متنی در نسخه‌های قدیمی ذخیره شده باشد، آن را به هش تبدیل و پاک می‌کند.
+     */
+    suspend fun getOrMigrateMasterKeyHash(): String? {
+        val prefs = dataStore.data.first()
+        val existingHash = prefs[MASTER_KEY_HASH]
+        if (existingHash != null && SecurityHashUtils.isHashed(existingHash)) {
+            return existingHash
+        }
+        val legacyPlain = prefs[MASTER_KEY] ?: return null
+        val migrated = SecurityHashUtils.hashSecret(legacyPlain)
+        dataStore.edit {
+            it[MASTER_KEY_HASH] = migrated
+            it.remove(MASTER_KEY)
+        }
+        return migrated
     }
 
     val allowOperatorBackupFlow: Flow<Boolean> = dataStore.data.map {
@@ -183,10 +241,6 @@ class SettingsRepository(context: Context) {
                 it.remove(MASTER_DEVICE_ID)
             }
         }
-    }
-
-    suspend fun setMasterKey(newKey: String) {
-        dataStore.edit { it[MASTER_KEY] = newKey }
     }
 
     suspend fun setAllowOperatorBackup(allow: Boolean) {

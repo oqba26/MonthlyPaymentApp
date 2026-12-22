@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -48,6 +51,7 @@ class PaymentSyncWorker(
 
     companion object {
         private const val WORK_NAME = "PaymentPeriodicSyncWork"
+        private const val IMMEDIATE_WORK_NAME = "PaymentImmediateSyncWork"
 
         fun schedule(context: Context) {
             val constraints = Constraints.Builder()
@@ -61,6 +65,26 @@ class PaymentSyncWorker(
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
+                request,
+            )
+        }
+
+        /**
+         * همگام‌سازی فوری یک‌باره (مثلاً هنگام تایم‌اوت در سرویس FCM یا شکست همگام‌سازی توکن).
+         */
+        fun enqueueOneTime(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val request = OneTimeWorkRequestBuilder<PaymentSyncWorker>()
+                .setConstraints(constraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
                 request,
             )
         }

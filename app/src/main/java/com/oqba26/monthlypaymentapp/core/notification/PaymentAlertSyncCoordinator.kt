@@ -4,10 +4,10 @@ import android.content.Context
 import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.firebase.messaging.FirebaseMessaging
-import com.oqba26.monthlypaymentapp.data.model.DeviceRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.data.remote.ApiClient
+import com.oqba26.monthlypaymentapp.data.remote.PocketBaseHttpException
 import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
@@ -38,31 +38,58 @@ class PaymentAlertSyncCoordinator @Inject constructor(
     private val notifiedPaymentIds = LinkedHashSet<String>()
 
     @Volatile
+    private var resyncRequested = false
+
+    @Volatile
     var isAppInForeground: Boolean = false
 
     suspend fun syncFromServerAndNotify(debounceMs: Long = 0L) {
+        if (syncMutex.isLocked) {
+            resyncRequested = true
+            return
+        }
         if (debounceMs > 0L) {
             delay(debounceMs.milliseconds)
         }
         syncMutex.withLock {
-            val token = settingsRepo.authTokenFlow.first() ?: return
-            ApiClient.pocketBase.authToken = token
-
-            val notificationsEnabled = settingsRepo.realtimeNotificationsEnabledFlow.first()
-            if (!notificationsEnabled) return
-            if (!isEligibleAdminDevice(fetchFromServerIfEmpty = true)) return
-
-            val remotePayments = ApiClient.pocketBase.getRecords<PaymentRecord>(
-                "payments",
-                sort = "-timestamp",
-                perPage = 100,
-            )
-            if (remotePayments.isEmpty()) return
-
-            val remotePersons = ApiClient.pocketBase.getAllRecords<Person>("persons")
-            processRemotePaymentsLocked(remotePersons, remotePayments)
-            localRepo.upsertPartialFromServer(remotePersons, remotePayments)
+            do {
+                resyncRequested = false
+                executeSyncFromServerLocked()
+            } while (resyncRequested)
         }
+    }
+
+    private suspend fun executeSyncFromServerLocked() {
+        val token = settingsRepo.authTokenFlow.first() ?: return
+        ApiClient.pocketBase.authToken = token
+        if (!networkRepo.ensureValidAuthToken()) return
+
+        val notificationsEnabled = settingsRepo.realtimeNotificationsEnabledFlow.first()
+        if (!notificationsEnabled) return
+        if (!isEligibleAdminDevice(fetchFromServerIfEmpty = true)) return
+
+        try {
+            fetchAndProcessRemotePaymentsLocked()
+        } catch (e: PocketBaseHttpException) {
+            if (e.isAuthError && networkRepo.ensureValidAuthToken(forceRefresh = true)) {
+                fetchAndProcessRemotePaymentsLocked()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun fetchAndProcessRemotePaymentsLocked() {
+        val remotePayments = ApiClient.pocketBase.getRecords<PaymentRecord>(
+            "payments",
+            sort = "-timestamp",
+            perPage = 100,
+        )
+        if (remotePayments.isEmpty()) return
+
+        val remotePersons = ApiClient.pocketBase.getAllRecords<Person>("persons")
+        processRemotePaymentsLocked(remotePersons, remotePayments)
+        localRepo.upsertPartialFromServer(remotePersons, remotePayments)
     }
 
     suspend fun handleRealtimeServerSnapshot(
@@ -78,9 +105,9 @@ class PaymentAlertSyncCoordinator @Inject constructor(
         }
     }
 
-    suspend fun syncFcmTokenIfPossible(forceToken: String? = null) {
-        try {
-            val authToken = settingsRepo.authTokenFlow.first() ?: return
+    suspend fun syncFcmTokenIfPossible(forceToken: String? = null): Boolean {
+        return try {
+            val authToken = settingsRepo.authTokenFlow.first() ?: return true
             ApiClient.pocketBase.authToken = authToken
 
             val deviceId = getDeviceHardwareId(context)
@@ -88,16 +115,15 @@ class PaymentAlertSyncCoordinator @Inject constructor(
             val isMaster = settingsRepo.isMasterDeviceFlow.first()
             val notificationsEnabled = settingsRepo.realtimeNotificationsEnabledFlow.first()
             if (!notificationsEnabled) {
-                networkRepo.updateDeviceFcmToken(
+                return networkRepo.updateDeviceFcmToken(
                     deviceId = deviceId,
                     fcmToken = "",
                     deviceName = deviceName,
                     isMaster = isMaster,
                 )
-                return
             }
 
-            val fcmToken = forceToken ?: fetchFcmTokenSafely() ?: return
+            val fcmToken = forceToken ?: fetchFcmTokenSafely() ?: return false
             if (fcmToken.isNotBlank()) {
                 networkRepo.updateDeviceFcmToken(
                     deviceId = deviceId,
@@ -105,11 +131,14 @@ class PaymentAlertSyncCoordinator @Inject constructor(
                     deviceName = deviceName,
                     isMaster = isMaster,
                 )
+            } else {
+                false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "همگام‌سازی توکن FCM انجام نشد (احتمالاً محدودیت شبکه/گوگل): ${e.message}")
+            false
         }
     }
 
@@ -172,12 +201,9 @@ class PaymentAlertSyncCoordinator @Inject constructor(
         val deviceId = getDeviceHardwareId(context)
         val cachedDevices = networkRepo.getDevicesFlow().first()
         val devices = if (cachedDevices.isEmpty() && fetchFromServerIfEmpty) {
-            try {
-                ApiClient.pocketBase.getAllRecords<DeviceRecord>("devices")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
+            when (val res = networkRepo.fetchDevicesFromServer()) {
+                is NetworkRepository.DevicesLookupResult.Loaded -> res.devices
+                NetworkRepository.DevicesLookupResult.NetworkError -> emptyList()
             }
         } else {
             cachedDevices

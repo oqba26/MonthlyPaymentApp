@@ -10,21 +10,29 @@ import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.data.provider.DefaultCommitmentResolver
 import com.oqba26.monthlypaymentapp.data.remote.ApiClient
+import com.oqba26.monthlypaymentapp.data.remote.PocketBaseClient
+import com.oqba26.monthlypaymentapp.data.remote.PocketBaseHttpException
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.JwtUtils
+import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
 import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
 import com.oqba26.monthlypaymentapp.utils.encodeCycleOverrides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.Collections
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
@@ -36,12 +44,24 @@ class NetworkRepository(
     companion object {
         const val APP_SETTING_SALARY_CYCLE_OVERRIDES = "salary_cycle_overrides"
         const val APP_SETTING_DEFAULT_PAYMENT_AMOUNT = "default_payment_amount"
+        const val APP_SETTING_MASTER_KEY_HASH = "master_key_hash"
+    }
+
+    sealed interface MasterKeyLookupResult {
+        data class Loaded(val hash: String?) : MasterKeyLookupResult
+        data object NetworkError : MasterKeyLookupResult
+    }
+
+    sealed interface DevicesLookupResult {
+        data class Loaded(val devices: List<DeviceRecord>) : DevicesLookupResult
+        data object NetworkError : DevicesLookupResult
     }
 
     private val pocketBase = ApiClient.pocketBase
     private val _personsFlow = MutableStateFlow<List<Person>>(emptyList())
     private val _paymentsFlow = MutableStateFlow<List<PaymentRecord>>(emptyList())
     private val _devicesFlow = MutableStateFlow<List<DeviceRecord>>(emptyList())
+    private val _masterKeyHash = MutableStateFlow<String?>(null)
     fun getDevicesFlow(): Flow<List<DeviceRecord>> = _devicesFlow.asStateFlow()
 
     @Volatile
@@ -49,6 +69,7 @@ class NetworkRepository(
     private var realtimeJob: Job? = null
 
     private val refreshMutex = Mutex()
+    private val authRefreshMutex = Mutex()
     private val deletedPaymentIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val deletedPersonIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val repositoryScope = CoroutineScope(Dispatchers.IO)
@@ -69,6 +90,88 @@ class NetworkRepository(
         }
     }
 
+    fun setAuthToken(token: String?) {
+        pocketBase.authToken = token
+    }
+
+    /**
+     * در صورت نزدیک‌شدن به انقضا (یا درخواست اجباری پس از 401/403) توکن کاربر را با `auth-refresh`
+     * تمدید می‌کند. در خطاهای شبکه نشست فعلی حفظ می‌شود؛ اما اگر سرور صراحتاً نشست را نامعتبر/منقضی
+     * اعلام کند (401/403/404)، نشست پاک می‌شود تا کاربر مجدداً وارد شود.
+     */
+    suspend fun ensureValidAuthToken(forceRefresh: Boolean = false): Boolean = authRefreshMutex.withLock {
+        val settingsRepo = settingsRepository
+        val currentToken = pocketBase.authToken?.takeIf { it.isNotBlank() }
+            ?: settingsRepo?.authTokenFlow?.first()?.takeIf { it.isNotBlank() }
+            ?: return@withLock false
+
+        pocketBase.authToken = currentToken
+
+        if (!forceRefresh && !JwtUtils.shouldRefreshToken(currentToken)) {
+            return@withLock true
+        }
+
+        return@withLock try {
+            val refreshed = pocketBase.authRefresh(PocketBaseClient.AUTH_COLLECTION)
+            val userId = refreshed.record?.get("id")?.jsonPrimitive?.content
+                ?: settingsRepo?.userIdFlow?.first()
+            settingsRepo?.saveAuthData(refreshed.token, userId)
+            Log.d("PocketBase", "توکن احراز هویت با موفقیت تمدید شد")
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PocketBaseHttpException) {
+            if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404) {
+                Log.w("PocketBase", "نشست کاربری منقضی یا نامعتبر شده است (${e.statusCode})؛ هدایت به صفحه ورود")
+                invalidateExpiredSession()
+                false
+            } else {
+                Log.w("PocketBase", "خطای موقت سرور هنگام تمدید توکن (${e.statusCode})")
+                true
+            }
+        } catch (e: Exception) {
+            Log.w("PocketBase", "عدم دسترسی به سرور هنگام تمدید توکن (آفلاین): ${e.message}")
+            true
+        }
+    }
+
+    private suspend fun invalidateExpiredSession() {
+        withContext(NonCancellable) {
+            settingsRepository?.saveAuthData(null, null)
+            clearSessionData()
+        }
+    }
+
+    private suspend fun <T> executeAuthenticated(
+        tag: String,
+        fallback: T,
+        block: suspend () -> T,
+    ): T {
+        if (!ensureValidAuthToken()) return fallback
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PocketBaseHttpException) {
+            if (e.isAuthError && ensureValidAuthToken(forceRefresh = true)) {
+                try {
+                    block()
+                } catch (retryError: CancellationException) {
+                    throw retryError
+                } catch (retryError: Exception) {
+                    Log.e("PocketBase", "$tag retry error", retryError)
+                    fallback
+                }
+            } else {
+                Log.e("PocketBase", "$tag auth/http error (${e.statusCode})", e)
+                fallback
+            }
+        } catch (e: Exception) {
+            Log.e("PocketBase", "$tag error", e)
+            fallback
+        }
+    }
+
     // --- Realtime Operations ---
     fun observeRealtimeChanges() {
         if (isObservingRealtime) return
@@ -81,18 +184,24 @@ class NetworkRepository(
                         pocketBase.listenRealtimeEvents(listOf("persons", "payments", "devices", "app_settings")).collect { event ->
                             Log.d("PocketBase-Realtime", "Change detected in PocketBase: ${event.event} / ${event.action}")
                             if (event.event == "PB_CONNECT") {
-                                // اتصال اول همزمان با refresh اولیهٔ ViewModel است؛ فقط در اتصال مجدد refresh بزن
-                                if (hasConnectedOnce) {
+                                // در اتصال اول اگر داده‌ای دریافت نشده و refresh اولیه هم در حال اجرا نیست، همگام‌سازی کن؛
+                                // در اتصال‌های مجدد بعدی همیشه refresh انجام شود تا رویدادهای ازدست‌رفته جبران شوند.
+                                if (hasConnectedOnce || (!_hasServerData.value && !refreshMutex.isLocked)) {
                                     refresh()
-                                } else {
-                                    hasConnectedOnce = true
                                 }
+                                hasConnectedOnce = true
                             } else {
                                 refresh()
                             }
                         }
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: PocketBaseHttpException) {
+                        Log.e("PocketBase-Realtime", "Realtime HTTP error (${e.statusCode})", e)
+                        if (e.isAuthError) {
+                            val stillValid = ensureValidAuthToken(forceRefresh = true)
+                            if (!stillValid) break
+                        }
                     } catch (e: Exception) {
                         Log.e("PocketBase-Realtime", "Realtime connection error, retrying...", e)
                     }
@@ -113,14 +222,15 @@ class NetworkRepository(
         _personsFlow.value = emptyList()
         _paymentsFlow.value = emptyList()
         _devicesFlow.value = emptyList()
+        _masterKeyHash.value = null
     }
 
     // --- Auth Operations ---
     suspend fun register(request: AuthRequest): AuthResponse? {
         return try {
-            pocketBase.createUser("users", request.email, request.password)
-            val authResp = pocketBase.authWithPassword("users", request.email, request.password)
-            val userId = authResp.record?.get("id")?.toString()?.replace("\"", "")
+            pocketBase.createUser(PocketBaseClient.AUTH_COLLECTION, request.email, request.password)
+            val authResp = pocketBase.authWithPassword(PocketBaseClient.AUTH_COLLECTION, request.email, request.password)
+            val userId = authResp.record?.get("id")?.jsonPrimitive?.content
             AuthResponse(token = authResp.token, userId = userId)
         } catch (e: CancellationException) {
             throw e
@@ -132,8 +242,8 @@ class NetworkRepository(
 
     suspend fun login(request: AuthRequest): AuthResponse? {
         return try {
-            val authResp = pocketBase.authWithPassword("users", request.email, request.password)
-            val userId = authResp.record?.get("id")?.toString()?.replace("\"", "")
+            val authResp = pocketBase.authWithPassword(PocketBaseClient.AUTH_COLLECTION, request.email, request.password)
+            val userId = authResp.record?.get("id")?.jsonPrimitive?.content
             AuthResponse(token = authResp.token, userId = userId)
         } catch (e: CancellationException) {
             throw e
@@ -145,26 +255,20 @@ class NetworkRepository(
 
     // --- Person Operations ---
     suspend fun addPerson(person: Person): Boolean {
-        return try {
-            val trimmedName = person.name.trim()
-            if (trimmedName.isEmpty()) {
-                Log.w("PocketBase", "addPerson skipped: blank name")
-                return false
-            }
-
+        val trimmedName = person.name.trim()
+        if (trimmedName.isEmpty()) {
+            Log.w("PocketBase", "addPerson skipped: blank name")
+            return false
+        }
+        return executeAuthenticated("addPerson", false) {
             val personToUpsert = if (person.id.isEmpty()) {
                 person.copy(id = UUID.randomUUID().toString(), name = trimmedName, createdAt = System.currentTimeMillis())
             } else {
                 person.copy(name = trimmedName)
             }
-
-            pocketBase.upsertRecord("persons", "id='${personToUpsert.id}'", personToUpsert)
+            val safeId = PocketBaseClient.escapeFilterValue(personToUpsert.id)
+            pocketBase.upsertRecord("persons", "id='$safeId'", personToUpsert)
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "addPerson error", e)
-            false
         }
     }
 
@@ -173,15 +277,11 @@ class NetworkRepository(
         _personsFlow.update { list -> list.filterNot { it.id == personId } }
         _paymentsFlow.update { list -> list.filterNot { it.personId == personId } }
 
-        return try {
-            pocketBase.deleteRecordByFilter("payments", "personId='$personId'")
-            pocketBase.deleteRecordByFilter("persons", "id='$personId'")
+        return executeAuthenticated("deletePerson", false) {
+            val safeId = PocketBaseClient.escapeFilterValue(personId)
+            pocketBase.deleteRecordByFilter("payments", "personId='$safeId'")
+            pocketBase.deleteRecordByFilter("persons", "id='$safeId'")
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "deletePerson error", e)
-            false
         }
     }
 
@@ -198,8 +298,9 @@ class NetworkRepository(
             val trimmedName = name.trim()
             if (trimmedName.isEmpty()) return 400
 
+            val safeId = PocketBaseClient.escapeFilterValue(personId)
             val currentPerson = _personsFlow.value.find { it.id == personId }
-                ?: pocketBase.getRecords<Person>("persons", filter = "id='$personId'").firstOrNull()
+                ?: pocketBase.getRecords<Person>("persons", filter = "id='$safeId'").firstOrNull()
                 ?: return 404
             val currentCategory = currentPerson.category
 
@@ -218,7 +319,7 @@ class NetworkRepository(
                 startMonth = startMonth,
                 startYear = startYear,
             )
-            pocketBase.upsertRecord("persons", "id='$personId'", updatedPerson)
+            pocketBase.upsertRecord("persons", "id='$safeId'", updatedPerson)
             200
         } catch (e: CancellationException) {
             throw e
@@ -232,14 +333,10 @@ class NetworkRepository(
 
     // --- Payment Operations ---
     suspend fun addPayment(paymentRecord: PaymentRecord): Boolean {
-        return try {
-            pocketBase.upsertRecord("payments", "id='${paymentRecord.id}'", paymentRecord)
+        return executeAuthenticated("addPayment", false) {
+            val safeId = PocketBaseClient.escapeFilterValue(paymentRecord.id)
+            pocketBase.upsertRecord("payments", "id='$safeId'", paymentRecord)
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "addPayment error", e)
-            false
         }
     }
 
@@ -247,24 +344,19 @@ class NetworkRepository(
         deletedPaymentIds.add(paymentId)
         _paymentsFlow.update { list -> list.filterNot { it.id == paymentId } }
 
+        val safeId = PocketBaseClient.escapeFilterValue(paymentId)
         val maxRetries = 2
         for (retries in 1..maxRetries) {
-            try {
-                val ok = pocketBase.deleteRecordByFilter("payments", "id='$paymentId'")
-                if (ok) {
-                    _paymentsFlow.update { list -> list.filterNot { it.id == paymentId } }
-                    Log.d("PocketBase", "deletePayment Success: $paymentId")
-                    return true
-                } else {
-                    Log.w("PocketBase", "deletePayment failed on attempt $retries: $paymentId")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("PocketBase", "deletePayment error (Attempt $retries): ${e.message}", e)
-                if (retries < maxRetries) {
-                    delay((1000L * retries).milliseconds)
-                }
+            val ok = executeAuthenticated("deletePayment attempt=$retries", false) {
+                pocketBase.deleteRecordByFilter("payments", "id='$safeId'")
+            }
+            if (ok) {
+                _paymentsFlow.update { list -> list.filterNot { it.id == paymentId } }
+                Log.d("PocketBase", "deletePayment Success: $paymentId")
+                return true
+            }
+            if (retries < maxRetries) {
+                delay((1000L * retries).milliseconds)
             }
         }
         return false
@@ -276,32 +368,31 @@ class NetworkRepository(
      * واکشی کامل داده‌ها از سرور.
      */
     suspend fun refresh(): Boolean = refreshMutex.withLock {
-        return@withLock try {
-            val rawPersons = pocketBase.getAllRecords<Person>("persons")
-            val rawPayments = pocketBase.getAllRecords<PaymentRecord>("payments", sort = "-timestamp")
-
-            // حذف رکوردهایی که سرور دیگر آن‌ها را برنمی‌گرداند از لیست حذفیات موقت
-            deletedPersonIds.removeAll { id -> rawPersons.none { it.id == id } }
-            deletedPaymentIds.removeAll { id -> rawPayments.none { it.id == id } }
-
-            val persons = rawPersons.filterNot { it.id in deletedPersonIds }
-            val payments = rawPayments.filterNot { it.id in deletedPaymentIds || it.personId in deletedPersonIds }
-
-            _personsFlow.value = persons
-            _paymentsFlow.value = payments
-
-            refreshDevicesOnly()
-            refreshAppSettings(persons, payments)
-            _hasServerData.value = true
-
-            Log.d("PocketBase", "Refresh Success: ${persons.size} persons, ${payments.size} payments, ${_devicesFlow.value.size} devices")
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "refresh error", e)
-            false
+        executeAuthenticated("refresh", false) {
+            executeRefreshLocked()
         }
+    }
+
+    private suspend fun executeRefreshLocked(): Boolean {
+        val rawPersons = pocketBase.getAllRecords<Person>("persons")
+        val rawPayments = pocketBase.getAllRecords<PaymentRecord>("payments", sort = "-timestamp")
+
+        // حذف رکوردهایی که سرور دیگر آن‌ها را برنمی‌گرداند از لیست حذفیات موقت
+        deletedPersonIds.removeAll { id -> rawPersons.none { it.id == id } }
+        deletedPaymentIds.removeAll { id -> rawPayments.none { it.id == id } }
+
+        val persons = rawPersons.filterNot { it.id in deletedPersonIds }
+        val payments = rawPayments.filterNot { it.id in deletedPaymentIds || it.personId in deletedPersonIds }
+
+        _personsFlow.value = persons
+        _paymentsFlow.value = payments
+
+        refreshDevicesOnly()
+        refreshAppSettings(persons, payments)
+        _hasServerData.value = true
+
+        Log.d("PocketBase", "Refresh Success: ${persons.size} persons, ${payments.size} payments, ${_devicesFlow.value.size} devices")
+        return true
     }
 
     private suspend fun refreshAppSettings(
@@ -328,6 +419,8 @@ class NetworkRepository(
         }
 
         val settingsRepo = settingsRepository ?: return
+        syncMasterKeyFromAppSettings(records, settingsRepo)
+
         if (settingsRepo.isDefaultPaymentAmountPendingSync()) {
             val localAmount = settingsRepo.getSavedDefaultPaymentAmount()
             if (localAmount != null && localAmount > 0.0) {
@@ -354,9 +447,97 @@ class NetworkRepository(
         }
     }
 
+    private suspend fun syncMasterKeyFromAppSettings(
+        records: List<AppSettingRecord>?,
+        settingsRepo: SettingsRepository,
+    ) {
+        if (records == null) return
+        val masterHashRecord = records.find { it.key == APP_SETTING_MASTER_KEY_HASH }
+        if (masterHashRecord != null && SecurityHashUtils.isHashed(masterHashRecord.value)) {
+            _masterKeyHash.value = masterHashRecord.value
+            settingsRepo.saveMasterKeyHash(masterHashRecord.value)
+            return
+        }
+        if (settingsRepo.isMasterDeviceFlow.first()) {
+            val migratedHash = settingsRepo.getOrMigrateMasterKeyHash()
+                ?: SecurityHashUtils.hashSecret(SettingsRepository.DEFAULT_MASTER_KEY)
+            if (saveMasterKeyHash(migratedHash)) {
+                settingsRepo.saveMasterKeyHash(migratedHash)
+            }
+        }
+    }
+
+    suspend fun fetchMasterKeyHashFromServer(): MasterKeyLookupResult {
+        return executeAuthenticated<MasterKeyLookupResult>(
+            tag = "fetchMasterKeyHashFromServer",
+            fallback = MasterKeyLookupResult.NetworkError,
+        ) {
+            val record = pocketBase.getRecords<AppSettingRecord>(
+                collectionName = "app_settings",
+                perPage = 1,
+                filter = "key='$APP_SETTING_MASTER_KEY_HASH'"
+            ).firstOrNull()
+            val hash = record?.value?.takeIf { SecurityHashUtils.isHashed(it) }
+            if (hash != null) {
+                _masterKeyHash.value = hash
+                settingsRepository?.saveMasterKeyHash(hash)
+            }
+            MasterKeyLookupResult.Loaded(hash)
+        }
+    }
+
+    suspend fun saveMasterKeyHash(hash: String): Boolean {
+        if (!SecurityHashUtils.isHashed(hash)) return false
+        return executeAuthenticated("saveMasterKeyHash", false) {
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_MASTER_KEY_HASH,
+                value = hash,
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_MASTER_KEY_HASH'",
+                body = payload
+            )
+            _masterKeyHash.value = hash
+            true
+        }
+    }
+
+    suspend fun fetchDevicesFromServer(): DevicesLookupResult {
+        return executeAuthenticated<DevicesLookupResult>(
+            tag = "fetchDevicesFromServer",
+            fallback = DevicesLookupResult.NetworkError,
+        ) {
+            val rawDevices = pocketBase.getAllRecords<DeviceRecord>("devices", sort = "-lastActive")
+            _devicesFlow.value = rawDevices
+            DevicesLookupResult.Loaded(rawDevices)
+        }
+    }
+
+    suspend fun demoteCurrentDeviceAdmin(
+        deviceId: String,
+        deviceName: String,
+    ): Boolean {
+        return executeAuthenticated("demoteCurrentDeviceAdmin", false) {
+            val safeDeviceId = PocketBaseClient.escapeFilterValue(deviceId)
+            val existing = pocketBase.getRecords<DeviceRecord>("devices", filter = "deviceId='$safeDeviceId'")
+            if (existing.isEmpty()) return@executeAuthenticated true
+            val current = existing.first()
+            val updated = current.copy(
+                deviceName = deviceName.ifBlank { current.deviceName },
+                isAdmin = false,
+                lastActive = System.currentTimeMillis(),
+            )
+            pocketBase.updateRecord("devices", current.id, updated)
+            refreshDevicesOnly()
+            true
+        }
+    }
+
     suspend fun saveDefaultPaymentAmount(amount: Double): Boolean {
         if (amount <= 0.0) return false
-        return try {
+        return executeAuthenticated("saveDefaultPaymentAmount", false) {
             val encoded = if (amount % 1.0 == 0.0) amount.toLong().toString() else amount.toString()
             val payload = AppSettingUpsertPayload(
                 key = APP_SETTING_DEFAULT_PAYMENT_AMOUNT,
@@ -369,16 +550,11 @@ class NetworkRepository(
                 body = payload
             )
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "saveDefaultPaymentAmount error", e)
-            false
         }
     }
 
     suspend fun saveSalaryCycleOverrides(overrides: Map<CollectionCycleKey, Long>): Boolean {
-        return try {
+        return executeAuthenticated("saveSalaryCycleOverrides", false) {
             val encoded = encodeCycleOverrides(overrides)
             val payload = AppSettingUpsertPayload(
                 key = APP_SETTING_SALARY_CYCLE_OVERRIDES,
@@ -391,11 +567,6 @@ class NetworkRepository(
                 body = payload
             )
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "saveSalaryCycleOverrides error", e)
-            false
         }
     }
 
@@ -417,8 +588,9 @@ class NetworkRepository(
         isMaster: Boolean = false,
         fcmToken: String? = null,
     ): DeviceRecord? {
-        return try {
-            val existing = pocketBase.getRecords<DeviceRecord>("devices", filter = "deviceId='$deviceId'")
+        return executeAuthenticated<DeviceRecord?>("registerOrUpdateCurrentDevice", null) {
+            val safeDeviceId = PocketBaseClient.escapeFilterValue(deviceId)
+            val existing = pocketBase.getRecords<DeviceRecord>("devices", filter = "deviceId='$safeDeviceId'")
             if (existing.isNotEmpty()) {
                 val current = existing.first()
                 val updated = current.copy(
@@ -446,11 +618,6 @@ class NetworkRepository(
                 refreshDevicesOnly()
                 created
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "registerOrUpdateCurrentDevice error", e)
-            null
         }
     }
 
@@ -460,10 +627,11 @@ class NetworkRepository(
         deviceName: String = "",
         isMaster: Boolean = false,
     ): Boolean {
-        return try {
-            val existing = pocketBase.getRecords<DeviceRecord>("devices", filter = "deviceId='$deviceId'")
+        return executeAuthenticated("updateDeviceFcmToken", false) {
+            val safeDeviceId = PocketBaseClient.escapeFilterValue(deviceId)
+            val existing = pocketBase.getRecords<DeviceRecord>("devices", filter = "deviceId='$safeDeviceId'")
             if (existing.isEmpty()) {
-                if (fcmToken.isBlank()) return true
+                if (fcmToken.isBlank()) return@executeAuthenticated true
                 val newRecord = DeviceRecord(
                     deviceId = deviceId,
                     deviceName = deviceName,
@@ -475,12 +643,14 @@ class NetworkRepository(
                 )
                 pocketBase.createRecord("devices", newRecord)
                 refreshDevicesOnly()
-                return true
+                return@executeAuthenticated true
             }
 
             val current = existing.first()
             val targetIsAdmin = isMaster || current.isAdmin
-            if ((current.fcmToken == fcmToken) && (current.isAdmin == targetIsAdmin)) return true
+            if ((current.fcmToken == fcmToken) && (current.isAdmin == targetIsAdmin)) {
+                return@executeAuthenticated true
+            }
 
             val updated = current.copy(
                 deviceName = deviceName.ifBlank { current.deviceName },
@@ -493,11 +663,6 @@ class NetworkRepository(
             pocketBase.updateRecord("devices", current.id, updated)
             refreshDevicesOnly()
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "updateDeviceFcmToken error", e)
-            false
         }
     }
 
@@ -507,8 +672,8 @@ class NetworkRepository(
         allowBackup: Boolean,
         allowLogout: Boolean,
     ): Boolean {
-        return try {
-            val existing = _devicesFlow.value.find { it.id == recordId } ?: return false
+        return executeAuthenticated("updateDevicePermissions", false) {
+            val existing = _devicesFlow.value.find { it.id == recordId } ?: return@executeAuthenticated false
             val updated = existing.copy(
                 isAdmin = isAdmin,
                 allowBackup = allowBackup,
@@ -517,24 +682,15 @@ class NetworkRepository(
             pocketBase.updateRecord("devices", recordId, updated)
             refreshDevicesOnly()
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "updateDevicePermissions error", e)
-            false
         }
     }
 
     suspend fun deleteDeviceRecord(recordId: String): Boolean {
-        return try {
-            pocketBase.deleteRecordByFilter("devices", "id='$recordId'")
+        return executeAuthenticated("deleteDeviceRecord", false) {
+            val safeRecordId = PocketBaseClient.escapeFilterValue(recordId)
+            pocketBase.deleteRecordByFilter("devices", "id='$safeRecordId'")
             refreshDevicesOnly()
             true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e("PocketBase", "deleteDeviceRecord error", e)
-            false
         }
     }
 }

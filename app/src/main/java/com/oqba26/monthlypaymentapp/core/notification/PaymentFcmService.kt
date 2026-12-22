@@ -3,16 +3,14 @@ package com.oqba26.monthlypaymentapp.core.notification
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 class PaymentFcmService : FirebaseMessagingService() {
 
@@ -22,8 +20,6 @@ class PaymentFcmService : FirebaseMessagingService() {
         fun paymentAlertSyncCoordinator(): PaymentAlertSyncCoordinator
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         Log.d(TAG, "FCM token refreshed")
@@ -32,8 +28,18 @@ class PaymentFcmService : FirebaseMessagingService() {
             PaymentFcmEntryPoint::class.java,
         ).paymentAlertSyncCoordinator()
 
-        serviceScope.launch {
-            coordinator.syncFcmTokenIfPossible(forceToken = token)
+        val synced = try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(FCM_SYNC_TIMEOUT_MS) {
+                    coordinator.syncFcmTokenIfPossible(forceToken = token)
+                } ?: false
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "خطا در ثبت فوری توکن FCM جدید؛ ارسال به صف WorkManager", e)
+            false
+        }
+        if (!synced) {
+            PaymentSyncWorker.enqueueOneTime(applicationContext)
         }
     }
 
@@ -48,22 +54,25 @@ class PaymentFcmService : FirebaseMessagingService() {
             PaymentFcmEntryPoint::class.java,
         ).paymentAlertSyncCoordinator()
 
-        try {
-            // کمی صبر تا اگر چند ماه همزمان ثبت می‌شوند، همه با هم دریافت و در یک نوتیف تجمیع شوند
+        val completed = try {
             runBlocking(Dispatchers.IO) {
-                coordinator.syncFromServerAndNotify(debounceMs = 700L)
+                withTimeoutOrNull(FCM_SYNC_TIMEOUT_MS) {
+                    // کمی صبر تا اگر چند ماه همزمان ثبت می‌شوند، همه با هم دریافت و در یک نوتیف تجمیع شوند
+                    coordinator.syncFromServerAndNotify(debounceMs = 700L)
+                    true
+                } ?: false
             }
         } catch (e: Exception) {
             Log.e(TAG, "خطا در پردازش پوش نوتیفیکیشن پرداخت", e)
+            false
         }
-    }
-
-    override fun onDestroy() {
-        serviceScope.cancel()
-        super.onDestroy()
+        if (!completed) {
+            PaymentSyncWorker.enqueueOneTime(applicationContext)
+        }
     }
 
     private companion object {
         const val TAG = "PaymentFcmService"
+        const val FCM_SYNC_TIMEOUT_MS = 8_500L
     }
 }

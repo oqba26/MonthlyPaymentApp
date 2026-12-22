@@ -174,32 +174,35 @@ fun SettingsScreen(onLogout: () -> Unit) {
             style = MaterialTheme.typography.titleMedium
         )
 
-        DefaultAmountSetting(
-            defaultAmount = defaultAmount,
-            onSave = { viewModel.saveDefaultPaymentAmount(it) }
-        )
-
         val isOperatorMode by viewModel.isOperatorMode.collectAsState()
-        val adminPin by viewModel.adminPin.collectAsState()
         val isMasterDevice by viewModel.isMasterDevice.collectAsState()
+        val isServerAdmin by viewModel.isServerAdmin.collectAsState()
+        val isDefaultMasterKeyActive by viewModel.isDefaultMasterKeyActive.collectAsState()
         val allowOperatorBackup by viewModel.allowOperatorBackup.collectAsState()
         val allowOperatorLogout by viewModel.allowOperatorLogout.collectAsState()
         val allDevices by viewModel.allDevices.collectAsState()
         val deviceId = remember { getDeviceHardwareId(context) }
         val deviceName = remember { getDeviceModelName() }
+        var showActivateMasterDialog by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
             viewModel.initDeviceSession(deviceId, deviceName)
         }
 
         if (!isOperatorMode || isMasterDevice) {
+            DefaultAmountSetting(
+                defaultAmount = defaultAmount,
+                onSave = { viewModel.saveDefaultPaymentAmount(it) }
+            )
+
             MasterAdminSetting(
                 deviceId = deviceId,
                 deviceName = deviceName,
                 isMasterDevice = isMasterDevice,
+                isDefaultMasterKeyActive = isDefaultMasterKeyActive,
                 devicesList = allDevices,
-                onActivateMaster = { viewModel.verifyAndActivateMasterDevice(it, deviceId, deviceName) },
-                onDeactivateMaster = { viewModel.deactivateMasterDevice() },
+                onOpenActivateDialog = { showActivateMasterDialog = true },
+                onDeactivateMaster = { viewModel.deactivateMasterDevice(deviceId, deviceName) },
                 onChangeMasterKey = { old, new -> viewModel.changeMasterKey(old, new) },
                 onToggleDeviceAdmin = { viewModel.toggleDeviceAdmin(it) },
                 onToggleDeviceBackup = { viewModel.toggleDeviceBackup(it) },
@@ -210,10 +213,21 @@ fun SettingsScreen(onLogout: () -> Unit) {
 
         OperatorModeSetting(
             isOperatorMode = isOperatorMode,
-            adminPin = adminPin,
-            onToggleMode = { viewModel.setOperatorMode(it) },
-            onChangePin = { viewModel.setAdminPin(it) }
+            isServerAdmin = isServerAdmin,
+            onEnableOperatorMode = { viewModel.enableOperatorMode() },
+            onUnlockAdmin = { viewModel.unlockAdminModeWithPin(it) },
+            onChangePin = { currentPin, newPin -> viewModel.changeAdminPin(currentPin, newPin) },
+            onActivateMasterRequest = { showActivateMasterDialog = true },
         )
+
+        if (showActivateMasterDialog) {
+            ActivateMasterKeyDialog(
+                onDismiss = { showActivateMasterDialog = false },
+                onVerifyAndActivate = { enteredKey ->
+                    viewModel.verifyAndActivateMasterDevice(enteredKey, deviceId, deviceName)
+                }
+            )
+        }
 
         val realtimeNotificationsEnabled by viewModel.realtimeNotificationsEnabled.collectAsState()
         if (!isOperatorMode || isMasterDevice) {
@@ -677,15 +691,19 @@ fun CardNumbersSetting(
 @Composable
 fun OperatorModeSetting(
     isOperatorMode: Boolean,
-    adminPin: String,
-    onToggleMode: (Boolean) -> Unit,
-    onChangePin: (String) -> Unit
+    isServerAdmin: Boolean,
+    onEnableOperatorMode: () -> Unit,
+    onUnlockAdmin: suspend (String) -> String?,
+    onChangePin: suspend (String, String) -> String?,
+    onActivateMasterRequest: () -> Unit,
 ) {
+    val coroutineScope = rememberCoroutineScope()
     var showPinDialog by remember { mutableStateOf(false) }
     var pinAction by remember { mutableStateOf<PinAction?>(null) }
     var enteredPin by remember { mutableStateOf("") }
     var newPinInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -735,24 +753,41 @@ fun OperatorModeSetting(
             HorizontalDivider(thickness = 0.5.dp)
 
             if (isOperatorMode) {
-                Button(
-                    onClick = {
-                        pinAction = PinAction.UNLOCK_ADMIN
-                        enteredPin = ""
-                        errorMessage = ""
-                        showPinDialog = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("خروج از حالت اپراتور (ورود رمز مدیر)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                if (isServerAdmin) {
+                    Button(
+                        onClick = {
+                            pinAction = PinAction.UNLOCK_ADMIN
+                            enteredPin = ""
+                            errorMessage = ""
+                            showPinDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("خروج از حالت اپراتور (ورود رمز مدیر)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text(
+                        text = "دسترسی این دستگاه توسط مدیر محدود شده است. برای ارتقا به مدیر ارشد از رمز ارشد سرور استفاده کنید.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    OutlinedButton(
+                        onClick = onActivateMasterRequest,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تأیید دستگاه به عنوان مدیر ارشد", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    }
                 }
             } else {
                 OutlinedButton(
-                    onClick = { onToggleMode(true) },
+                    onClick = onEnableOperatorMode,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) {
@@ -761,40 +796,42 @@ fun OperatorModeSetting(
                     Text("فعال‌سازی حالت اپراتور (محدودسازی)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            pinAction = PinAction.CHANGE_PIN
-                            enteredPin = ""
-                            newPinInput = ""
-                            errorMessage = ""
-                            showPinDialog = true
-                        }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "تغییر رمز عبور مدیریت",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                if (isServerAdmin) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                pinAction = PinAction.CHANGE_PIN
+                                enteredPin = ""
+                                newPinInput = ""
+                                errorMessage = ""
+                                showPinDialog = true
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "تغییر رمز عبور مدیریت",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showPinDialog) {
-        Dialog(onDismissRequest = { showPinDialog = false }) {
+        Dialog(onDismissRequest = { if (!isSubmitting) showPinDialog = false }) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 Card(modifier = Modifier.fillMaxWidth().padding(16.dp), shape = RoundedCornerShape(16.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -812,6 +849,7 @@ fun OperatorModeSetting(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
+                                enabled = !isSubmitting,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -824,6 +862,7 @@ fun OperatorModeSetting(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
+                                enabled = !isSubmitting,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -833,26 +872,29 @@ fun OperatorModeSetting(
                         }
 
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            TextButton(onClick = { showPinDialog = false }) { Text("لغو") }
-                            Button(onClick = {
-                                if (pinAction == PinAction.UNLOCK_ADMIN) {
-                                    if (enteredPin == adminPin) {
-                                        onToggleMode(false)
-                                        showPinDialog = false
-                                    } else {
-                                        errorMessage = "رمز عبور اشتباه است"
-                                    }
-                                } else if (pinAction == PinAction.CHANGE_PIN) {
-                                    if (enteredPin != adminPin) {
-                                        errorMessage = "رمز فعلی اشتباه است"
-                                    } else if (newPinInput.length < 4) {
-                                        errorMessage = "رمز جدید باید حداقل ۴ رقم باشد"
-                                    } else {
-                                        onChangePin(newPinInput)
-                                        showPinDialog = false
+                            TextButton(
+                                onClick = { showPinDialog = false },
+                                enabled = !isSubmitting,
+                            ) { Text("لغو") }
+                            Button(
+                                enabled = !isSubmitting,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        isSubmitting = true
+                                        val err = when (pinAction) {
+                                            PinAction.UNLOCK_ADMIN -> onUnlockAdmin(enteredPin)
+                                            PinAction.CHANGE_PIN -> onChangePin(enteredPin, newPinInput)
+                                            null -> null
+                                        }
+                                        isSubmitting = false
+                                        if (err == null) {
+                                            showPinDialog = false
+                                        } else {
+                                            errorMessage = err
+                                        }
                                     }
                                 }
-                            }) { Text("تأیید") }
+                            ) { Text("تأیید") }
                         }
                     }
                 }
@@ -868,10 +910,11 @@ fun MasterAdminSetting(
     deviceId: String,
     deviceName: String,
     isMasterDevice: Boolean,
+    isDefaultMasterKeyActive: Boolean,
     devicesList: List<DeviceRecord>,
-    onActivateMaster: (String) -> Unit,
+    onOpenActivateDialog: () -> Unit,
     onDeactivateMaster: () -> Unit,
-    onChangeMasterKey: (String, String) -> Unit,
+    onChangeMasterKey: suspend (String, String) -> String?,
     onToggleDeviceAdmin: (DeviceRecord) -> Unit,
     onToggleDeviceBackup: (DeviceRecord) -> Unit,
     onToggleDeviceLogout: (DeviceRecord) -> Unit,
@@ -879,11 +922,12 @@ fun MasterAdminSetting(
 ) {
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
-    var showActivateDialog by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
     var showChangeKeyDialog by remember { mutableStateOf(false) }
-    var enteredKey by remember { mutableStateOf("") }
     var oldKeyInput by remember { mutableStateOf("") }
     var newKeyInput by remember { mutableStateOf("") }
+    var changeKeyError by remember { mutableStateOf("") }
+    var isChangingKey by remember { mutableStateOf(false) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1113,6 +1157,21 @@ fun MasterAdminSetting(
                     }
                 }
 
+                if (isDefaultMasterKeyActive) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    ) {
+                        Text(
+                            text = "هشدار امنیتی: رمز ارشد هنوز روی مقدار پیش‌فرض است. برای جلوگیری از دسترسی غیرمجاز آن را تغییر دهید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1121,6 +1180,7 @@ fun MasterAdminSetting(
                     TextButton(onClick = {
                         oldKeyInput = ""
                         newKeyInput = ""
+                        changeKeyError = ""
                         showChangeKeyDialog = true
                     }) {
                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1143,10 +1203,7 @@ fun MasterAdminSetting(
                 )
 
                 Button(
-                    onClick = {
-                        enteredKey = ""
-                        showActivateDialog = true
-                    },
+                    onClick = onOpenActivateDialog,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) {
@@ -1158,58 +1215,8 @@ fun MasterAdminSetting(
         }
     }
 
-    if (showActivateDialog) {
-        Dialog(onDismissRequest = { showActivateDialog = false }) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = "ورود رمز ارشد مدیر کل",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "رمز ارشد (Master Key) را برای تأیید این دستگاه وارد کنید:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                        OutlinedTextField(
-                            value = enteredKey,
-                            onValueChange = { enteredKey = it },
-                            label = { Text("رمز ارشد (Master Key)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(onClick = { showActivateDialog = false }) {
-                                Text("انصراف")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(onClick = {
-                                onActivateMaster(enteredKey)
-                                showActivateDialog = false
-                            }) {
-                                Text("تأیید")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if (showChangeKeyDialog) {
-        Dialog(onDismissRequest = { showChangeKeyDialog = false }) {
+        Dialog(onDismissRequest = { if (!isChangingKey) showChangeKeyDialog = false }) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1217,7 +1224,7 @@ fun MasterAdminSetting(
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
                             text = "تغییر رمز ارشد (Master Key)",
@@ -1229,31 +1236,135 @@ fun MasterAdminSetting(
                             onValueChange = { oldKeyInput = it },
                             label = { Text("رمز ارشد فعلی") },
                             singleLine = true,
+                            enabled = !isChangingKey,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = newKeyInput,
                             onValueChange = { newKeyInput = it },
-                            label = { Text("رمز ارشد جدید") },
+                            label = { Text("رمز ارشد جدید (حداقل ۶ کاراکتر)") },
                             singleLine = true,
+                            enabled = !isChangingKey,
                             visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (changeKeyError.isNotBlank()) {
+                            Text(
+                                text = changeKeyError,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
-                            TextButton(onClick = { showChangeKeyDialog = false }) {
+                            TextButton(
+                                onClick = { showChangeKeyDialog = false },
+                                enabled = !isChangingKey,
+                            ) {
                                 Text("انصراف")
                             }
                             Spacer(Modifier.width(8.dp))
-                            Button(onClick = {
-                                onChangeMasterKey(oldKeyInput, newKeyInput)
-                                showChangeKeyDialog = false
-                            }) {
+                            Button(
+                                enabled = !isChangingKey,
+                                onClick = {
+                                    coroutineScope.launch {
+                                        isChangingKey = true
+                                        val err = onChangeMasterKey(oldKeyInput, newKeyInput)
+                                        isChangingKey = false
+                                        if (err == null) {
+                                            showChangeKeyDialog = false
+                                        } else {
+                                            changeKeyError = err
+                                        }
+                                    }
+                                }
+                            ) {
                                 Text("ذخیره رمز")
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivateMasterKeyDialog(
+    onDismiss: () -> Unit,
+    onVerifyAndActivate: suspend (String) -> String?,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var enteredKey by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "ورود رمز ارشد مدیر کل",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "رمز ارشد (Master Key) را برای تأیید این دستگاه وارد کنید:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                    OutlinedTextField(
+                        value = enteredKey,
+                        onValueChange = { enteredKey = it },
+                        label = { Text("رمز ارشد (Master Key)") },
+                        singleLine = true,
+                        enabled = !isSubmitting,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (errorMessage.isNotBlank()) {
+                        Text(
+                            text = errorMessage,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onDismiss,
+                            enabled = !isSubmitting,
+                        ) {
+                            Text("انصراف")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            enabled = !isSubmitting,
+                            onClick = {
+                                coroutineScope.launch {
+                                    isSubmitting = true
+                                    val err = onVerifyAndActivate(enteredKey)
+                                    isSubmitting = false
+                                    if (err == null) {
+                                        onDismiss()
+                                    } else {
+                                        errorMessage = err
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("تأیید")
                         }
                     }
                 }

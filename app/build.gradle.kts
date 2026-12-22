@@ -31,8 +31,8 @@ android {
         applicationId = "com.oqba26.monthlypaymentapp"
         minSdk = 25
         targetSdk = 34
-        versionCode = 26
-        versionName = "1.3.2"
+        versionCode = 28
+        versionName = "1.3.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }
@@ -59,9 +59,13 @@ android {
         }
     }
 
+    val pocketbaseUrl = getProp("POCKETBASE_URL") ?: "https://pay.mizbanplatform.ir/"
+    val sttUrl = getProp("STT_URL") ?: "https://pay.mizbanplatform.ir/stt"
+
     buildTypes {
         debug {
-            buildConfigField("String", "POCKETBASE_URL", "\"http://194.146.68.50/\"")
+            buildConfigField("String", "POCKETBASE_URL", "\"$pocketbaseUrl\"")
+            buildConfigField("String", "STT_URL", "\"$sttUrl\"")
         }
         release {
             val storeFileProp = getProp("RELEASE_STORE_FILE")
@@ -73,7 +77,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "POCKETBASE_URL", "\"http://194.146.68.50/\"")
+            buildConfigField("String", "POCKETBASE_URL", "\"$pocketbaseUrl\"")
+            buildConfigField("String", "STT_URL", "\"$sttUrl\"")
         }
     }
 

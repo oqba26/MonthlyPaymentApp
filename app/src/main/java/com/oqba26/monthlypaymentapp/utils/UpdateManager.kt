@@ -13,6 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
 import io.ktor.client.*
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -63,6 +64,11 @@ class UpdateManager(private val context: Context) {
         install(ContentNegotiation) {
             json(json)
         }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 15_000L
+            socketTimeoutMillis = 30_000L
+            requestTimeoutMillis = 120_000L
+        }
     }
 
     suspend fun checkForUpdate(
@@ -111,6 +117,10 @@ class UpdateManager(private val context: Context) {
 
     fun downloadApk(url: String, fileName: String): Flow<DownloadState> = flow {
         try {
+            if (!url.trim().startsWith("https://", ignoreCase = true)) {
+                emit(DownloadState.Error("لینک دانلود به‌روزرسانی باید از نوع امن (HTTPS) باشد"))
+                return@flow
+            }
             val destinationFile = File(
                 context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
                 fileName

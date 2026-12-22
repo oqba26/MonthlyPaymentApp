@@ -25,6 +25,10 @@ interface PaymentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllPaymentRecords(payments: List<PaymentRecord>)
 
+    /** پاک‌کردن پرچم نیاز به سینک پس از ارسال موفق به سرور. */
+    @Query("UPDATE payments SET needsSync = 0 WHERE id = :paymentId")
+    suspend fun markSynced(paymentId: String)
+
     @Query("DELETE FROM payments WHERE id = :paymentId")
     suspend fun deleteById(paymentId: String)
 

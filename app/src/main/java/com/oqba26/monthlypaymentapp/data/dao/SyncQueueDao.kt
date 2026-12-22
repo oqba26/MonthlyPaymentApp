@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.oqba26.monthlypaymentapp.data.model.SyncQueue
+import com.oqba26.monthlypaymentapp.data.model.SyncType
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -30,6 +31,9 @@ interface SyncQueueDao {
 
     @Query("DELETE FROM sync_queue WHERE entityId = :entityId")
     suspend fun deleteByEntityId(entityId: String)
+
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE entityId = :entityId AND type = :type")
+    suspend fun countPendingForEntity(entityId: String, type: SyncType): Int
 
     @Query("DELETE FROM sync_queue")
     suspend fun deleteAll()

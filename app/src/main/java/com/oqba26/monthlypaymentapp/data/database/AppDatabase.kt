@@ -21,7 +21,7 @@ import com.oqba26.monthlypaymentapp.data.model.SyncQueue
  */
 @Database(
     entities = [Person::class, PaymentRecord::class, SyncQueue::class],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

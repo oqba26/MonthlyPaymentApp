@@ -150,7 +150,7 @@ class SyncManager @Inject constructor(
             }
 
             if (success) {
-                localRepository.removeSyncItem(item)
+                localRepository.completeSyncItem(item)
             } else {
                 // آیتم نگه داشته می‌شود. `break` نمی‌زنیم: شکست یک رکورد نباید بقیه را
                 // معطل کند (مثلاً یک رکورد خرابِ همیشه-ناموفق کل صف را قفل می‌کرد).

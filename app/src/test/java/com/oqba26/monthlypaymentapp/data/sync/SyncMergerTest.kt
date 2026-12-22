@@ -198,4 +198,34 @@ class SyncMergerTest {
         assertEquals(emptyList<String>(), plan.deleteIds)
         assertEquals(2, plan.upserts.size) // upsert بی‌ضرر است، حذف نیست
     }
+
+    @Test
+    fun `رکورد تازه سینک شده تا تایید سرور یا انقضای مهلت محافظت می شود`() {
+        val entries = mapOf(
+            "just-synced" to 10_000L,
+            "already-on-server" to 10_000L,
+            "expired" to 1_000L,
+        )
+
+        val active = SyncMerger.activeRecentlySyncedIds(
+            entries = entries,
+            serverIds = setOf("already-on-server"),
+            nowMs = 16_000L,
+            graceMs = 15_000L
+        )
+
+        assertEquals(setOf("just-synced"), active)
+    }
+
+    @Test
+    fun `پرداخت سینک شده پس از پاک شدن needsSync آپدیت سرور را می پذیرد`() {
+        val local = listOf(payment("p1", amount = 300_000.0, needsSync = false))
+        val server = listOf(payment("p1", amount = 450_000.0))
+
+        val plan = SyncMerger.planPayments(local, server, pendingIds = emptySet())
+
+        assertEquals(1, plan.upserts.size)
+        assertEquals(450_000.0, plan.upserts.first().amount, 0.0)
+        assertFalse(plan.upserts.first().needsSync)
+    }
 }

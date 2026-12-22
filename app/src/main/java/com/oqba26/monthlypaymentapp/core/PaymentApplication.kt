@@ -20,7 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -78,31 +80,38 @@ class PaymentApplication : Application() {
                 // اطمینان از متوقف شدن سرویس قدیمی و حذف نوتیفیکیشن ثابت
                 RealtimeSyncService.stop(this@PaymentApplication)
 
-                settingsRepository.authTokenFlow.collectLatest { token ->
-                    if (token != null) {
-                        val isEnabled = settingsRepository.realtimeNotificationsEnabledFlow.first()
-                        if (isEnabled) {
-                            PaymentSyncWorker.schedule(this@PaymentApplication)
-                        } else {
-                            PaymentSyncWorker.cancel(this@PaymentApplication)
-                        }
+                settingsRepository.authTokenFlow
+                    .map { it != null }
+                    .distinctUntilChanged()
+                    .collectLatest { isLoggedIn ->
+                        if (isLoggedIn) {
+                            val token = settingsRepository.authTokenFlow.first() ?: return@collectLatest
+                            networkRepository.setAuthToken(token)
+                            if (!networkRepository.ensureValidAuthToken()) return@collectLatest
 
-                        val deviceId = getDeviceHardwareId(this@PaymentApplication)
-                        val deviceName = getDeviceModelName()
-                        val isMaster = settingsRepository.isMasterDeviceFlow.first()
-                        networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
-                        paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
+                            val isEnabled = settingsRepository.realtimeNotificationsEnabledFlow.first()
+                            if (isEnabled) {
+                                PaymentSyncWorker.schedule(this@PaymentApplication)
+                            } else {
+                                PaymentSyncWorker.cancel(this@PaymentApplication)
+                            }
 
-                        networkRepository.getDevicesFlow().collectLatest { devices ->
-                            val myDevice = devices.find { (_, dId) -> dId == deviceId }
-                            if ((myDevice != null) && !settingsRepository.isMasterDeviceFlow.first()) {
-                                settingsRepository.setOperatorMode(!myDevice.isAdmin)
-                                settingsRepository.setAllowOperatorBackup(myDevice.allowBackup)
-                                settingsRepository.setAllowOperatorLogout(myDevice.allowLogout)
+                            val deviceId = getDeviceHardwareId(this@PaymentApplication)
+                            val deviceName = getDeviceModelName()
+                            val isMaster = settingsRepository.isMasterDeviceFlow.first()
+                            networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
+                            paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
+
+                            networkRepository.getDevicesFlow().collectLatest { devices ->
+                                val myDevice = devices.find { (_, dId) -> dId == deviceId }
+                                if ((myDevice != null) && !settingsRepository.isMasterDeviceFlow.first()) {
+                                    settingsRepository.setOperatorMode(!myDevice.isAdmin)
+                                    settingsRepository.setAllowOperatorBackup(myDevice.allowBackup)
+                                    settingsRepository.setAllowOperatorLogout(myDevice.allowLogout)
+                                }
                             }
                         }
                     }
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

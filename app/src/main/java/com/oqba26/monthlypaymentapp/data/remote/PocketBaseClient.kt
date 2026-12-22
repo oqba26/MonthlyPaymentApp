@@ -72,6 +72,13 @@ data class PocketBaseRealtimeEvent(
     val recordJson: String = "",
 )
 
+class PocketBaseHttpException(
+    val statusCode: Int,
+    message: String,
+) : RuntimeException(message) {
+    val isAuthError: Boolean get() = statusCode == 401 || statusCode == 403
+}
+
 /**
  * کلاینت اختصاصی جهت ارتباط با APIهای REST و سیستم ریل‌تایم (SSE) بک‌اند PocketBase
  */
@@ -79,9 +86,13 @@ class PocketBaseClient(
     val baseUrl: String = POCKETBASE_DEFAULT_URL,
 ) {
     companion object {
-        const val POCKETBASE_DEFAULT_URL = "http://194.146.68.50/"
+        const val POCKETBASE_DEFAULT_URL = "https://pay.mizbanplatform.ir/"
+        const val AUTH_COLLECTION = "pay_users"
         @PublishedApi
         internal const val TAG = "PocketBaseClient"
+
+        fun escapeFilterValue(value: String): String =
+            value.replace("\\", "\\\\").replace("'", "\\'")
     }
 
     val json = Json {
@@ -109,7 +120,7 @@ class PocketBaseClient(
      * ایجاد کاربر جدید در PocketBase
      */
     suspend fun createUser(
-        collection: String = "users",
+        collection: String = AUTH_COLLECTION,
         email: String,
         password: String
     ): String? {
@@ -144,7 +155,7 @@ class PocketBaseClient(
      * احراز هویت با نام کاربری/ایمیل و رمز عبور
      */
     suspend fun authWithPassword(
-        collection: String = "users",
+        collection: String = AUTH_COLLECTION,
         identity: String,
         password: String
     ): PocketBaseAuthResponse {
@@ -157,11 +168,36 @@ class PocketBaseClient(
 
         if (!response.status.isSuccess()) {
             val errorText = response.bodyAsText()
-            throw RuntimeException("خطا در احراز هویت PocketBase: $errorText")
+            throw PocketBaseHttpException(response.status.value, "خطا در احراز هویت PocketBase: $errorText")
         }
 
         val authResp = response.bodyAsText()
         val parsed = json.decodeFromString<PocketBaseAuthResponse>(authResp)
+        authToken = parsed.token
+        return parsed
+    }
+
+    /**
+     * تمدید توکن احراز هویت PocketBase پیش از انقضا
+     */
+    suspend fun authRefresh(collection: String = AUTH_COLLECTION): PocketBaseAuthResponse {
+        val currentToken = authToken?.takeIf { it.isNotBlank() }
+            ?: throw PocketBaseHttpException(401, "توکن احراز هویت برای تمدید موجود نیست")
+        val cleanBaseUrl = baseUrl.trimEnd('/')
+        val url = "$cleanBaseUrl/api/collections/$collection/auth-refresh"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $currentToken")
+        }
+
+        if (!response.status.isSuccess()) {
+            val errorText = response.bodyAsText()
+            throw PocketBaseHttpException(
+                response.status.value,
+                "خطا در تمدید نشست PocketBase (${response.status.value}): $errorText"
+            )
+        }
+
+        val parsed = json.decodeFromString<PocketBaseAuthResponse>(response.bodyAsText())
         authToken = parsed.token
         return parsed
     }
@@ -194,7 +230,7 @@ class PocketBaseClient(
         if (!response.status.isSuccess()) {
             val errorText = response.bodyAsText()
             Log.e(TAG, "خطا در دریافت $collectionName: $errorText")
-            throw RuntimeException("خطا در دریافت $collectionName (${response.status.value}): $errorText")
+            throw PocketBaseHttpException(response.status.value, "خطا در دریافت $collectionName (${response.status.value}): $errorText")
         }
 
         val bodyText = response.bodyAsText()
@@ -233,7 +269,7 @@ class PocketBaseClient(
             if (!response.status.isSuccess()) {
                 val errorText = response.bodyAsText()
                 Log.e(TAG, "خطا در دریافت صفحه $page از $collectionName: $errorText")
-                throw RuntimeException("خطا در دریافت $collectionName (${response.status.value}): $errorText")
+                throw PocketBaseHttpException(response.status.value, "خطا در دریافت $collectionName (${response.status.value}): $errorText")
             }
 
             val (_, _, parsedTotalPages, _, items) = json.decodeFromString<PocketBaseListResponse<T>>(response.bodyAsText())
@@ -264,7 +300,7 @@ class PocketBaseClient(
 
         if (!response.status.isSuccess()) {
             val errorText = response.bodyAsText()
-            throw RuntimeException("خطا در ثبت رکورد $collectionName: $errorText")
+            throw PocketBaseHttpException(response.status.value, "خطا در ثبت رکورد $collectionName: $errorText")
         }
 
         val respText = response.bodyAsText()
@@ -291,7 +327,7 @@ class PocketBaseClient(
 
         if (!response.status.isSuccess()) {
             val errorText = response.bodyAsText()
-            throw RuntimeException("خطا در ویرایش رکورد $collectionName ($pbRecordId): $errorText")
+            throw PocketBaseHttpException(response.status.value, "خطا در ویرایش رکورد $collectionName ($pbRecordId): $errorText")
         }
 
         val respText = response.bodyAsText()
@@ -374,16 +410,15 @@ class PocketBaseClient(
                 }
             }
 
-            var existingPbId: String? = null
-            if (searchResp.status.isSuccess()) {
-                val jsonText = searchResp.bodyAsText()
-                val parsed = json.parseToJsonElement(jsonText).jsonObject
-                val items = parsed["items"]?.jsonArray
-                if (!items.isNullOrEmpty()) {
-                    val firstItem = items[0].jsonObject
-                    existingPbId = firstItem["id"]?.jsonPrimitive?.content
-                }
+            if (!searchResp.status.isSuccess()) {
+                val errorText = searchResp.bodyAsText()
+                throw PocketBaseHttpException(searchResp.status.value, "خطا در جستجوی رکورد $collectionName (${searchResp.status.value}): $errorText")
             }
+
+            val jsonText = searchResp.bodyAsText()
+            val parsed = json.parseToJsonElement(jsonText).jsonObject
+            val items = parsed["items"]?.jsonArray
+            val existingPbId = items?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.content
 
             existingPbId?.let {
                 updateRecord(collectionName, it, body)
@@ -411,6 +446,10 @@ class PocketBaseClient(
                         socketTimeoutMillis = HttpTimeout.INFINITE_TIMEOUT_MS
                     }
                 }.execute { response ->
+                    if (!response.status.isSuccess()) {
+                        val errorText = response.bodyAsText()
+                        throw PocketBaseHttpException(response.status.value, "خطا در اتصال ریل‌تایم (${response.status.value}): $errorText")
+                    }
                     val channel: ByteReadChannel = response.bodyAsChannel()
                     var currentEvent = ""
 
@@ -458,12 +497,16 @@ class PocketBaseClient(
 
     private suspend fun subscribeRealtime(cleanBaseUrl: String, clientId: String, subscriptions: List<String>) {
         val url = "$cleanBaseUrl/api/realtime"
-        httpClient.post(url) {
+        val response = httpClient.post(url) {
             contentType(ContentType.Application.Json)
             authToken?.let { token ->
                 header(HttpHeaders.Authorization, "Bearer $token")
             }
             setBody(PocketBaseSubscribeRequest(clientId = clientId, subscriptions = subscriptions))
+        }
+        if (!response.status.isSuccess()) {
+            val errorText = response.bodyAsText()
+            throw PocketBaseHttpException(response.status.value, "خطا در ثبت اشتراک ریل‌تایم (${response.status.value}): $errorText")
         }
     }
 }

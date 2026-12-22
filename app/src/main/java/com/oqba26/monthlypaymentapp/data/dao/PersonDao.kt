@@ -31,6 +31,10 @@ interface PersonDao {
     @Query("UPDATE persons SET displayOrder = :displayOrder WHERE id = :personId")
     suspend fun updateDisplayOrder(personId: String, displayOrder: Int)
 
+    /** پاک‌کردن پرچم نیاز به سینک پس از ارسال موفق به سرور. */
+    @Query("UPDATE persons SET needsSync = 0 WHERE id = :personId")
+    suspend fun markSynced(personId: String)
+
     @Query("DELETE FROM persons WHERE id = :personId")
     suspend fun deleteById(personId: String)
 

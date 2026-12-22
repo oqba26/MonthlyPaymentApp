@@ -3,6 +3,7 @@
 package com.oqba26.monthlypaymentapp.data.remote
 
 import android.util.Log
+import com.oqba26.monthlypaymentapp.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -27,7 +28,7 @@ class VoiceSearchService @Inject constructor() {
 
     companion object {
         private const val TAG = "VoiceSearchService"
-        const val DEFAULT_STT_URL = "http://194.146.68.50:8096/stt"
+        val DEFAULT_STT_URL: String = BuildConfig.STT_URL
     }
 
     private val json = Json {

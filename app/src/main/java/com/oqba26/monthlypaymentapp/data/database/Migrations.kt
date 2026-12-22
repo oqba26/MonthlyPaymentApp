@@ -39,5 +39,21 @@ val MIGRATION_18_19 = object : Migration(18, 19) {
     }
 }
 
+/**
+ * ۱۹ → ۲۰: پاک‌سازی پرچم `needsSync` روی رکوردهایی که قبلاً سینک شده‌اند ولی به‌خاطر
+ * باگ نسخه‌های قبل پس از حذف از `sync_queue` هنوز `needsSync = 1` مانده بودند.
+ * رکوردهای واقعاً در انتظار ارسال که هنوز در `sync_queue` هستند دست‌نخورده می‌مانند.
+ */
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "UPDATE persons SET needsSync = 0 WHERE needsSync = 1 AND id NOT IN (SELECT entityId FROM sync_queue WHERE type = 'PERSON')"
+        )
+        db.execSQL(
+            "UPDATE payments SET needsSync = 0 WHERE needsSync = 1 AND id NOT IN (SELECT entityId FROM sync_queue WHERE type = 'PAYMENT')"
+        )
+    }
+}
+
 /** همه‌ی مهاجرت‌های شناخته‌شده — به `Room.databaseBuilder(...).addMigrations(*ALL_MIGRATIONS)` داده می‌شود. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
