@@ -594,16 +594,6 @@ fun ConfirmDeleteDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary
-                            )
-                        ) {
-                            Text("لغو")
-                        }
-
-                        Button(
                             onClick = onConfirm,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(
@@ -611,6 +601,16 @@ fun ConfirmDeleteDialog(
                             )
                         ) {
                             Text("حذف")
+                        }
+
+                        Button(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary
+                            )
+                        ) {
+                            Text("لغو")
                         }
                     }
                 }

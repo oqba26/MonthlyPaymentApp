@@ -82,10 +82,10 @@ fun ArchiveConfirmationDialog(personName: String, onConfirm: () -> Unit, onDismi
                     Text(text = "انتقال به آرشیو", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(text = "آیا از انتقال $personName به آرشیو مطمئن هستید؟", style = MaterialTheme.typography.bodyMedium)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = onDismiss) { Text("لغو") }
                         Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)) {
                             Text("آرشیو")
                         }
+                        Button(onClick = onDismiss) { Text("لغو") }
                     }
                 }
             }

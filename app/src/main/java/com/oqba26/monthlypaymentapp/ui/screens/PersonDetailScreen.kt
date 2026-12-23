@@ -579,7 +579,6 @@ fun UpdatePersonDialog(
                                         Text(text = "حذف شخص", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                                         Text(text = "آیا از حذف این شخص و تمام پرداخت‌های او مطمئن هستید؟", style = MaterialTheme.typography.bodyMedium)
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                            Button(onClick = { showDeleteConfirm = false }) { Text("لغو") }
                                             Button(
                                                 onClick = {
                                                     showDeleteConfirm = false
@@ -589,6 +588,7 @@ fun UpdatePersonDialog(
                                             ) {
                                                 Text("حذف")
                                             }
+                                            Button(onClick = { showDeleteConfirm = false }) { Text("لغو") }
                                         }
                                     }
                                 }

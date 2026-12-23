@@ -553,9 +553,13 @@ fun DefaultAmountSetting(defaultAmount: Double, onSave: (String) -> Unit) {
                         visualTransformation = PersianNumberVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { isEditing = false }) { Text("لغو") }
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(onClick = { onSave(amountText); isEditing = false }) { Text("ذخیره") }
+                        TextButton(onClick = { isEditing = false }) { Text("لغو") }
                     }
                 }
             } else {
@@ -594,9 +598,13 @@ fun ReminderDaySetting(currentDay: Int?, onSave: (String) -> Unit) {
                         visualTransformation = PersianDigitsTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                     )
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { isEditing = false }) { Text("لغو") }
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(onClick = { onSave(dayText); isEditing = false }) { Text("ذخیره") }
+                        TextButton(onClick = { isEditing = false }) { Text("لغو") }
                     }
                 }
             } else {
@@ -886,11 +894,11 @@ fun OperatorModeSetting(
                             Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
 
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            TextButton(
-                                onClick = { showPinDialog = false },
-                                enabled = !isSubmitting,
-                            ) { Text("لغو") }
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Button(
                                 enabled = !isSubmitting,
                                 onClick = {
@@ -910,6 +918,10 @@ fun OperatorModeSetting(
                                     }
                                 }
                             ) { Text("تأیید") }
+                            TextButton(
+                                onClick = { showPinDialog = false },
+                                enabled = !isSubmitting,
+                            ) { Text("لغو") }
                         }
                     }
                 }
@@ -946,6 +958,7 @@ fun MasterAdminSetting(
     var newKeyInput by remember { mutableStateOf("") }
     var changeKeyError by remember { mutableStateOf("") }
     var isChangingKey by remember { mutableStateOf(false) }
+    var deviceToDelete by remember { mutableStateOf<DeviceRecord?>(null) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1036,6 +1049,8 @@ fun MasterAdminSetting(
             HorizontalDivider(thickness = 0.5.dp)
 
             if (isMasterDevice) {
+                val otherDevices = devicesList.filter { (_, dId) -> dId != deviceId }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1048,13 +1063,12 @@ fun MasterAdminSetting(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "${devicesList.size} دستگاه",
+                        text = "${otherDevices.size.toString().toPersianDigits()} دستگاه",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
                 }
 
-                val otherDevices = devicesList.filter { (_, dId) -> dId != deviceId }
                 if (otherDevices.isEmpty()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1112,7 +1126,7 @@ fun MasterAdminSetting(
                                     }
 
                                     IconButton(
-                                        onClick = { onDeleteDevice(dev) },
+                                        onClick = { deviceToDelete = dev },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
@@ -1124,12 +1138,23 @@ fun MasterAdminSetting(
                                     }
                                 }
 
-                                if (dev.lastActive > 0L) {
-                                    Text(
-                                        text = "آخرین فعالیت: ${formatTimestampToPersianDateTime(dev.lastActive)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline
-                                    )
+                                if (dev.deviceId.isNotBlank() || dev.lastActive > 0L) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (dev.deviceId.isNotBlank()) {
+                                            Text(
+                                                text = "شناسه: ${dev.deviceId.take(8)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.outline
+                                            )
+                                        }
+                                        if (dev.lastActive > 0L) {
+                                            Text(
+                                                text = "آخرین فعالیت: ${formatTimestampToPersianDateTime(dev.lastActive)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.outline
+                                            )
+                                        }
+                                    }
                                 }
 
                                 HorizontalDivider(thickness = 0.5.dp)
@@ -1314,15 +1339,9 @@ fun MasterAdminSetting(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(
-                                onClick = { showChangeKeyDialog = false },
-                                enabled = !isChangingKey,
-                            ) {
-                                Text("انصراف")
-                            }
-                            Spacer(Modifier.width(8.dp))
                             Button(
                                 enabled = !isChangingKey,
                                 onClick = {
@@ -1340,11 +1359,31 @@ fun MasterAdminSetting(
                             ) {
                                 Text("ذخیره رمز")
                             }
+                            TextButton(
+                                onClick = { showChangeKeyDialog = false },
+                                enabled = !isChangingKey,
+                            ) {
+                                Text("انصراف")
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    deviceToDelete?.let { dev ->
+        val displayName = dev.deviceName.ifBlank { "گوشی متصل" }
+        val shortId = dev.deviceId.take(8)
+        ConfirmDeleteDialog(
+            title = "حذف دستگاه",
+            message = "آیا از حذف دستگاه «$displayName» (شناسه: $shortId) از لیست مطمئن هستید؟",
+            onConfirm = {
+                onDeleteDevice(dev)
+                deviceToDelete = null
+            },
+            onDismiss = { deviceToDelete = null }
+        )
     }
 }
 
@@ -1396,15 +1435,9 @@ private fun ActivateMasterKeyDialog(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = onDismiss,
-                            enabled = !isSubmitting,
-                        ) {
-                            Text("انصراف")
-                        }
-                        Spacer(Modifier.width(8.dp))
                         Button(
                             enabled = !isSubmitting,
                             onClick = {
@@ -1422,6 +1455,12 @@ private fun ActivateMasterKeyDialog(
                         ) {
                             Text("تأیید")
                         }
+                        TextButton(
+                            onClick = onDismiss,
+                            enabled = !isSubmitting,
+                        ) {
+                            Text("انصراف")
+                        }
                     }
                 }
             }
@@ -1432,7 +1471,14 @@ private fun ActivateMasterKeyDialog(
 @Composable
 fun FontSelectionDropdown(selectedFont: String, onFontSelected: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val fonts = listOf("Estedad", "Vazirmatn", "BYekan", "Sahel", "IranianSans")
+    val fonts = listOf(
+        "Estedad" to "استعداد",
+        "Vazirmatn" to "وزیرمتن",
+        "BYekan" to "بی یکان",
+        "Sahel" to "ساحل",
+        "IranianSans" to "ایرانین سنس"
+    )
+    val selectedFontLabel = fonts.firstOrNull { it.first == selectedFont }?.second ?: selectedFont
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1454,7 +1500,7 @@ fun FontSelectionDropdown(selectedFont: String, onFontSelected: (String) -> Unit
                 Column(modifier = Modifier.weight(1f)) {
                     Text("فونت برنامه", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = selectedFont,
+                        text = selectedFontLabel,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleMedium
@@ -1463,8 +1509,11 @@ fun FontSelectionDropdown(selectedFont: String, onFontSelected: (String) -> Unit
                 Icon(Icons.Filled.ArrowDropDown, contentDescription = "انتخاب فونت")
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                fonts.forEach { fontName ->
-                    DropdownMenuItem(text = { Text(fontName) }, onClick = { onFontSelected(fontName); expanded = false })
+                fonts.forEach { (fontKey, fontLabel) ->
+                    DropdownMenuItem(
+                        text = { Text(fontLabel) },
+                        onClick = { onFontSelected(fontKey); expanded = false }
+                    )
                 }
             }
         }

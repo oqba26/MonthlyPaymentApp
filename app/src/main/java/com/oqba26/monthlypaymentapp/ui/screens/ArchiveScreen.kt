@@ -126,12 +126,6 @@ fun ArchiveScreen(viewModel: PersonViewModel, navController: NavController) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
-                                onClick = { personToRestore = null }
-                            ) {
-                                Text("لغو")
-                            }
-
-                            Button(
                                 onClick = {
                                     viewModel.onEvent(PersonScreenEvent.RestorePerson(person.id))
                                     personToRestore = null
@@ -141,6 +135,12 @@ fun ArchiveScreen(viewModel: PersonViewModel, navController: NavController) {
                                 )
                             ) {
                                 Text("بازیابی")
+                            }
+
+                            Button(
+                                onClick = { personToRestore = null }
+                            ) {
+                                Text("لغو")
                             }
                         }
                     }

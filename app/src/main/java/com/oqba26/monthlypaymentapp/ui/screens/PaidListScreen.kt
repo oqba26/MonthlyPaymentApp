@@ -163,13 +163,13 @@ fun PaidListScreen(
                             Text(text = "انتقال به آرشیو", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Text(text = "آیا از انتقال ${person.name} به آرشیو مطمئن هستید؟", style = MaterialTheme.typography.bodyMedium)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = { personToArchive.value = null }) { Text("لغو") }
                                 Button(onClick = {
                                     viewModel.onEvent(PersonScreenEvent.ArchivePerson(person.id))
                                     personToArchive.value = null
                                 }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)) {
                                     Text("آرشیو")
                                 }
+                                Button(onClick = { personToArchive.value = null }) { Text("لغو") }
                             }
                         }
                     }
