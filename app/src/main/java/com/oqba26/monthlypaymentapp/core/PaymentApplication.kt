@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -102,9 +103,20 @@ class PaymentApplication : Application() {
                             networkRepository.registerOrUpdateCurrentDevice(deviceId, deviceName, isMaster = isMaster)
                             paymentAlertSyncCoordinator.syncFcmTokenIfPossible()
 
-                            networkRepository.getDevicesFlow().collectLatest { devices ->
+                            combine(
+                                networkRepository.getDevicesFlow(),
+                                networkRepository.getRevokedDeviceIdsFlow(),
+                            ) { devices, revokedIds -> devices to revokedIds }.collectLatest { (devices, revokedIds) ->
+                                val isMaster = settingsRepository.isMasterDeviceFlow.first()
+                                if (!isMaster && deviceId in revokedIds) {
+                                    Log.w("PaymentApplication", "دسترسی این دستگاه توسط مدیر مسدود شده است؛ خروج خودکار.")
+                                    PaymentSyncWorker.cancel(this@PaymentApplication)
+                                    networkRepository.clearSessionData()
+                                    settingsRepository.saveAuthData(null, null)
+                                    return@collectLatest
+                                }
                                 val myDevice = devices.find { (_, dId) -> dId == deviceId }
-                                if ((myDevice != null) && !settingsRepository.isMasterDeviceFlow.first()) {
+                                if ((myDevice != null) && !isMaster) {
                                     settingsRepository.setOperatorMode(!myDevice.isAdmin)
                                     settingsRepository.setAllowOperatorBackup(myDevice.allowBackup)
                                     settingsRepository.setAllowOperatorLogout(myDevice.allowLogout)

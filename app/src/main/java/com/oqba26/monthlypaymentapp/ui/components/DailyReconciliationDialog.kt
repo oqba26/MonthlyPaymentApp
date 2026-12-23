@@ -348,6 +348,7 @@ fun DailyReconciliationDialog(
                                         ComparisonRow("کارت‌به‌کارت پست‌بانک حقوق (اپ):", data.todayCardPostBankTotal)
                                         if (data.todayMosqueCardPostBankTotal > 0) {
                                             ComparisonRow("کارت‌به‌کارت پست‌بانک مسجد (اپ):", data.todayMosqueCardPostBankTotal)
+                                            ComparisonRow("جمع کل کارت‌به‌کارت پست‌بانک (مشترک):", data.todayCombinedCardPostBankTotal)
                                         }
                                         if (data.todayCardOtherTotal > 0) {
                                             ComparisonRow("کارت‌به‌کارت سایر (محض اطلاع):", data.todayCardOtherTotal)
@@ -453,7 +454,7 @@ fun DailyReconciliationDialog(
                                     value = manualPosInput,
                                     onValueChange = { value ->
                                         val digits = value.filter { it.isDigit() || it in '\u0660'..'\u0669' || it in '\u06f0'..'\u06f9' }
-                                        manualPosInput = digits.map {
+                                        manualPosInput = digits.take(12).map {
                                             when (it) {
                                                 in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
                                                 in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()

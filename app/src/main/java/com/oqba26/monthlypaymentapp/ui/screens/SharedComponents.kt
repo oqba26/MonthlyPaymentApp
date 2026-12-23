@@ -60,6 +60,7 @@ import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
+import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
@@ -71,7 +72,7 @@ enum class PaymentAdjustmentMode {
 
 internal fun normalizeAmountInputDigits(value: String): String {
     val digitsOnly = value.filter { it.isDigit() || it in '\u0660'..'\u0669' || it in '\u06f0'..'\u06f9' }
-    return digitsOnly.map {
+    return digitsOnly.take(12).map {
         when (it) {
             in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
             in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()
@@ -348,6 +349,7 @@ fun EditPaymentDialog(
     var description by remember { mutableStateOf(paymentRecord.description ?: "") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.fromCode(paymentRecord.paymentMethod)) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val baseAmount = amountText.toDoubleOrNull() ?: 0.0
     val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
@@ -516,11 +518,14 @@ fun EditPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                val amount = if (totalAmount > 0.0) totalAmount else paymentRecord.amount
-                                val finalDesc = buildDescriptionWithSurplus(description, amount, commitmentAmount)
-                                onConfirm(amount, finalDesc, selectedMethod.code)
+                                if (!isSubmitting && totalAmount > 0.0) {
+                                    isSubmitting = true
+                                    val amount = totalAmount
+                                    val finalDesc = buildDescriptionWithSurplus(description, amount, commitmentAmount)
+                                    onConfirm(amount, finalDesc, selectedMethod.code)
+                                }
                             },
-                            enabled = totalAmount > 0.0,
+                            enabled = !isSubmitting && totalAmount > 0.0,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("ذخیره")
@@ -645,6 +650,7 @@ fun AddPaymentDialog(
     var description by remember { mutableStateOf(initialDescription) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val baseAmount = rawAmount.toDoubleOrNull() ?: 0.0
     val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
@@ -783,11 +789,14 @@ fun AddPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                val amountAsDouble = if (totalAmount > 0.0) totalAmount else defaultAmount
-                                val finalDesc = buildDescriptionWithSurplus(description, amountAsDouble, commitmentAmount)
-                                onConfirm(amountAsDouble, finalDesc, selectedMethod.code)
+                                if (!isSubmitting && totalAmount > 0.0) {
+                                    isSubmitting = true
+                                    val amountAsDouble = totalAmount
+                                    val finalDesc = buildDescriptionWithSurplus(description, amountAsDouble, commitmentAmount)
+                                    onConfirm(amountAsDouble, finalDesc, selectedMethod.code)
+                                }
                             },
-                            enabled = totalAmount > 0.0
+                            enabled = !isSubmitting && totalAmount > 0.0
                         ) {
                             val label = if (onDelete != null) "ویرایش" else "ثبت"
                             Text(label)
@@ -834,40 +843,39 @@ fun AddPaymentDialog(
 
 @Composable
 fun BulkPaymentDialog(
-    availableMonths: List<Int>,
+    availablePeriods: List<YearMonthPeriod>,
     defaultAmount: Double,
     commitmentAmount: Double = defaultAmount,
-    monthRemainingAmounts: Map<Int, Double> = emptyMap(),
-    onConfirm: (monthAmounts: Map<Int, Double>, paymentMethod: String) -> Unit,
+    periodRemainingAmounts: Map<Int, Double> = emptyMap(),
+    periodCommitmentAmounts: Map<Int, Double> = emptyMap(),
+    onConfirm: (periodAmounts: Map<Int, Double>, paymentMethod: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val hasCommitment = commitmentAmount > 0.0
-    val selectedMonths = remember { mutableStateListOf<Int>().apply { addAll(availableMonths) } }
+    val selectedPeriods = remember { mutableStateListOf<YearMonthPeriod>().apply { addAll(availablePeriods) } }
     var amountText by remember { mutableStateOf(defaultAmount.toLong().toString()) }
     var adjustmentMode by remember { mutableStateOf(PaymentAdjustmentMode.SURPLUS) }
     var adjustmentText by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val baseAmountPerMonth = amountText.toDoubleOrNull() ?: 0.0
     val adjustmentAmount = if (hasCommitment) (adjustmentText.toDoubleOrNull() ?: 0.0) else 0.0
-    val selectedCount = selectedMonths.size
+    val selectedCount = selectedPeriods.size
+    val hasMultipleYears = remember(availablePeriods) {
+        availablePeriods.map { it.year }.distinct().size > 1
+    }
 
-    val allocatedAmounts = PaymentCommitmentHelper.allocateBulkPaymentAmounts(
-        selectedMonths = selectedMonths.toList(),
+    val (allocatedAmounts, expectedSelectedTotal) = PaymentCommitmentHelper.allocateBulkPeriodAmounts(
+        selectedPeriods = selectedPeriods.toList(),
         baseAmountPerMonth = baseAmountPerMonth,
         defaultCommitment = defaultAmount,
-        monthRemainingAmounts = monthRemainingAmounts,
+        periodRemainingAmounts = periodRemainingAmounts,
+        periodCommitmentAmounts = periodCommitmentAmounts,
         isDeficitMode = hasCommitment && adjustmentMode == PaymentAdjustmentMode.DEFICIT,
         adjustmentAmount = adjustmentAmount
     )
     val totalAmount = allocatedAmounts.values.sum()
-    val expectedSelectedTotal = if (hasCommitment) {
-        selectedMonths.sumOf { month ->
-            monthRemainingAmounts[month] ?: commitmentAmount
-        }
-    } else {
-        0.0
-    }
     val totalSurplus = if (hasCommitment) (totalAmount - expectedSelectedTotal).coerceAtLeast(0.0) else 0.0
     val totalDeficit = if (hasCommitment) (expectedSelectedTotal - totalAmount).coerceAtLeast(0.0) else 0.0
 
@@ -919,33 +927,37 @@ fun BulkPaymentDialog(
                         Text("ماه‌های مورد نظر را انتخاب کنید:")
 
                         LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                            items(availableMonths) { month ->
-                                    val monthRemaining = monthRemainingAmounts[month]
+                            items(availablePeriods, key = { it.periodKey }) { period ->
+                                    val periodRemaining = periodRemainingAmounts[period.periodKey]
+                                    val periodCommitment = periodCommitmentAmounts[period.periodKey] ?: commitmentAmount
                                     val showPartialRemaining = hasCommitment &&
-                                        monthRemaining != null &&
-                                        monthRemaining > 0.0 &&
-                                        monthRemaining + 0.5 < commitmentAmount
+                                        periodRemaining != null &&
+                                        periodRemaining > 0.0 &&
+                                        periodRemaining + 0.5 < periodCommitment
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                if (selectedMonths.contains(month)) selectedMonths.remove(month)
-                                                else selectedMonths.add(month)
+                                                if (selectedPeriods.contains(period)) selectedPeriods.remove(period)
+                                                else selectedPeriods.add(period)
                                             }
                                             .padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(
-                                            checked = selectedMonths.contains(month),
+                                            checked = selectedPeriods.contains(period),
                                             onCheckedChange = { checked ->
-                                                if (checked) selectedMonths.add(month)
-                                                else selectedMonths.remove(month)
+                                                if (checked) {
+                                                    if (!selectedPeriods.contains(period)) selectedPeriods.add(period)
+                                                } else {
+                                                    selectedPeriods.remove(period)
+                                                }
                                             }
                                         )
-                                        Text(getPersianMonthName(month))
+                                        Text(period.formatLabel(includeYear = hasMultipleYears))
                                         if (showPartialRemaining) {
                                             Text(
-                                                text = " (باقیمانده: ${formatNumberAsPersian(monthRemaining)} ت)",
+                                                text = " (باقیمانده: ${formatNumberAsPersian(periodRemaining)} ت)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.error
                                             )
@@ -1036,9 +1048,12 @@ fun BulkPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                onConfirm(allocatedAmounts, selectedMethod.code)
+                                if (!isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0) {
+                                    isSubmitting = true
+                                    onConfirm(allocatedAmounts, selectedMethod.code)
+                                }
                             },
-                            enabled = selectedMonths.isNotEmpty() && totalAmount > 0.0
+                            enabled = !isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0
                         ) {
                             Text("ثبت پرداخت‌ها")
                         }

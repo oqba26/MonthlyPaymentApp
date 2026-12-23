@@ -183,9 +183,7 @@ fun MainAppHost(
     var isDownloading by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
 
-    val requiredPermissions = mutableListOf(
-        Manifest.permission.READ_CONTACTS
-    ).apply {
+    val requiredPermissions = mutableListOf<String>().apply {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -205,22 +203,20 @@ fun MainAppHost(
     }
 
     LaunchedEffect(Unit) {
-        val allGranted = requiredPermissions.all {
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-        }
-        if (!allGranted) {
-            delay(2000.milliseconds)
-            showPermissionsDialog = true
+        if (requiredPermissions.isNotEmpty()) {
+            val allGranted = requiredPermissions.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (!allGranted) {
+                delay(2000.milliseconds)
+                showPermissionsDialog = true
+            }
         }
     }
 
-    LaunchedEffect(authState) {
-        if (authState is AuthState.Authenticated) {
-            delay(2000.milliseconds)
-            updateInfo = updateManager.checkForUpdate()
-        } else {
-            updateInfo = null
-        }
+    LaunchedEffect(Unit) {
+        delay(2000.milliseconds)
+        updateInfo = updateManager.checkForUpdate()
     }
 
     LaunchedEffect(Unit) {

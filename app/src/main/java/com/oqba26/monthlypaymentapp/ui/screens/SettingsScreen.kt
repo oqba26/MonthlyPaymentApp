@@ -181,15 +181,26 @@ fun SettingsScreen(onLogout: () -> Unit) {
         val allowOperatorBackup by viewModel.allowOperatorBackup.collectAsState()
         val allowOperatorLogout by viewModel.allowOperatorLogout.collectAsState()
         val allDevices by viewModel.allDevices.collectAsState()
+        val revokedDeviceIds by viewModel.revokedDeviceIds.collectAsState()
         val deviceId = remember { getDeviceHardwareId(context) }
         val deviceName = remember { getDeviceModelName() }
+        val isAdminView = !isOperatorMode || isMasterDevice
         var showActivateMasterDialog by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
             viewModel.initDeviceSession(deviceId, deviceName)
         }
 
-        if (!isOperatorMode || isMasterDevice) {
+        val cardNumbers by viewModel.cardNumbers.collectAsState()
+        if (!isAdminView) {
+            // در گوشی اپراتور فقط شماره کارت‌های بانکی (فقط کپی، بدون ویرایش/افزودن) نمایش داده می‌شود
+            CardNumbersSetting(
+                cardNumbers = cardNumbers,
+                isOperatorMode = true,
+                onAdd = {},
+                onRemove = {}
+            )
+        } else {
             DefaultAmountSetting(
                 defaultAmount = defaultAmount,
                 onSave = { viewModel.saveDefaultPaymentAmount(it) }
@@ -201,64 +212,64 @@ fun SettingsScreen(onLogout: () -> Unit) {
                 isMasterDevice = isMasterDevice,
                 isDefaultMasterKeyActive = isDefaultMasterKeyActive,
                 devicesList = allDevices,
+                revokedDeviceIds = revokedDeviceIds,
                 onOpenActivateDialog = { showActivateMasterDialog = true },
                 onDeactivateMaster = { viewModel.deactivateMasterDevice(deviceId, deviceName) },
                 onChangeMasterKey = { old, new -> viewModel.changeMasterKey(old, new) },
                 onToggleDeviceAdmin = { viewModel.toggleDeviceAdmin(it) },
                 onToggleDeviceBackup = { viewModel.toggleDeviceBackup(it) },
                 onToggleDeviceLogout = { viewModel.toggleDeviceLogout(it) },
+                onRevokeDevice = { viewModel.revokeDevice(it) },
+                onUnrevokeDevice = { viewModel.unrevokeDevice(it) },
                 onDeleteDevice = { viewModel.deleteDevice(it) }
             )
-        }
 
-        OperatorModeSetting(
-            isOperatorMode = isOperatorMode,
-            isServerAdmin = isServerAdmin,
-            onEnableOperatorMode = { viewModel.enableOperatorMode() },
-            onUnlockAdmin = { viewModel.unlockAdminModeWithPin(it) },
-            onChangePin = { currentPin, newPin -> viewModel.changeAdminPin(currentPin, newPin) },
-            onActivateMasterRequest = { showActivateMasterDialog = true },
-        )
-
-        if (showActivateMasterDialog) {
-            ActivateMasterKeyDialog(
-                onDismiss = { showActivateMasterDialog = false },
-                onVerifyAndActivate = { enteredKey ->
-                    viewModel.verifyAndActivateMasterDevice(enteredKey, deviceId, deviceName)
-                }
+            OperatorModeSetting(
+                isOperatorMode = isOperatorMode,
+                isServerAdmin = isServerAdmin,
+                onEnableOperatorMode = { viewModel.enableOperatorMode() },
+                onUnlockAdmin = { viewModel.unlockAdminModeWithPin(it) },
+                onChangePin = { currentPin, newPin -> viewModel.changeAdminPin(currentPin, newPin) },
+                onActivateMasterRequest = { showActivateMasterDialog = true },
             )
-        }
 
-        val realtimeNotificationsEnabled by viewModel.realtimeNotificationsEnabled.collectAsState()
-        if (!isOperatorMode || isMasterDevice) {
+            if (showActivateMasterDialog) {
+                ActivateMasterKeyDialog(
+                    onDismiss = { showActivateMasterDialog = false },
+                    onVerifyAndActivate = { enteredKey ->
+                        viewModel.verifyAndActivateMasterDevice(enteredKey, deviceId, deviceName)
+                    }
+                )
+            }
+
+            val realtimeNotificationsEnabled by viewModel.realtimeNotificationsEnabled.collectAsState()
             RealtimeNotificationsSetting(
                 enabled = realtimeNotificationsEnabled,
                 onToggle = { viewModel.toggleRealtimeNotifications(it) }
             )
+
+            val salaryCycleOverrides by viewModel.salaryCycleOverrides.collectAsState()
+            val isUpdatingEarlyOpen by viewModel.isUpdatingEarlyOpen.collectAsState()
+            EarlyCycleOpenSetting(
+                cycleOverrides = salaryCycleOverrides,
+                canControl = true,
+                isUpdating = isUpdatingEarlyOpen,
+                onToggle = { viewModel.setCurrentMonthEarlyOpen(it) }
+            )
+
+            val reminderDay by viewModel.reminderDay.collectAsState()
+            ReminderDaySetting(
+                currentDay = reminderDay,
+                onSave = { viewModel.saveReminderDay(it) }
+            )
+
+            CardNumbersSetting(
+                cardNumbers = cardNumbers,
+                isOperatorMode = false,
+                onAdd = { viewModel.addCardNumber(it) },
+                onRemove = { viewModel.removeCardNumber(it) }
+            )
         }
-
-        val salaryCycleOverrides by viewModel.salaryCycleOverrides.collectAsState()
-        val isUpdatingEarlyOpen by viewModel.isUpdatingEarlyOpen.collectAsState()
-        EarlyCycleOpenSetting(
-            cycleOverrides = salaryCycleOverrides,
-            canControl = (!isOperatorMode || isMasterDevice),
-            isUpdating = isUpdatingEarlyOpen,
-            onToggle = { viewModel.setCurrentMonthEarlyOpen(it) }
-        )
-
-        val reminderDay by viewModel.reminderDay.collectAsState()
-        ReminderDaySetting(
-            currentDay = reminderDay,
-            onSave = { viewModel.saveReminderDay(it) }
-        )
-
-        val cardNumbers by viewModel.cardNumbers.collectAsState()
-        CardNumbersSetting(
-            cardNumbers = cardNumbers,
-            isOperatorMode = isOperatorMode,
-            onAdd = { viewModel.addCardNumber(it) },
-            onRemove = { viewModel.removeCardNumber(it) }
-        )
 
         FontSelectionDropdown(
             selectedFont = selectedFont,
@@ -637,9 +648,13 @@ fun CardNumbersSetting(
                     visualTransformation = PersianDigitsTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { isAdding = false; newCardText = "" }) { Text("لغو") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Button(onClick = { if (newCardText.length >= 16) { onAdd(newCardText); isAdding = false; newCardText = "" } }) { Text("افزودن") }
+                    TextButton(onClick = { isAdding = false; newCardText = "" }) { Text("لغو") }
                 }
             }
             cardNumbers.forEach { card ->
@@ -912,12 +927,15 @@ fun MasterAdminSetting(
     isMasterDevice: Boolean,
     isDefaultMasterKeyActive: Boolean,
     devicesList: List<DeviceRecord>,
+    revokedDeviceIds: Set<String> = emptySet(),
     onOpenActivateDialog: () -> Unit,
     onDeactivateMaster: () -> Unit,
     onChangeMasterKey: suspend (String, String) -> String?,
     onToggleDeviceAdmin: (DeviceRecord) -> Unit,
     onToggleDeviceBackup: (DeviceRecord) -> Unit,
     onToggleDeviceLogout: (DeviceRecord) -> Unit,
+    onRevokeDevice: (DeviceRecord) -> Unit = {},
+    onUnrevokeDevice: (DeviceRecord) -> Unit = {},
     onDeleteDevice: (DeviceRecord) -> Unit
 ) {
     val clipboardManager = LocalClipboardManager.current
@@ -1066,19 +1084,31 @@ fun MasterAdminSetting(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.PhoneAndroid,
                                             contentDescription = null,
                                             modifier = Modifier.size(20.dp),
                                             tint = if (dev.isAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                                         )
-                                        Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = dev.deviceName.ifBlank { "گوشی متصل" },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Bold
                                         )
+                                        if (dev.deviceId in revokedDeviceIds) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "خارج‌شده / مسدود",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
 
                                     IconButton(
@@ -1151,6 +1181,32 @@ fun MasterAdminSetting(
                                         checked = dev.allowLogout,
                                         onCheckedChange = { onToggleDeviceLogout(dev) }
                                     )
+                                }
+
+                                // کنترل خروج/اجازه ورود از راه دور
+                                val isRevoked = dev.deviceId in revokedDeviceIds
+                                if (isRevoked) {
+                                    Button(
+                                        onClick = { onUnrevokeDevice(dev) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("اجازه ورود مجدد", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { onRevokeDevice(dev) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("خروج از حساب و مسدودسازی", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -1378,14 +1434,38 @@ fun FontSelectionDropdown(selectedFont: String, onFontSelected: (String) -> Unit
     var expanded by remember { mutableStateOf(false) }
     val fonts = listOf("Estedad", "Vazirmatn", "BYekan", "Sahel", "IranianSans")
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("فونت برنامه: $selectedFont", fontSize = 14.sp)
-            Icon(Icons.Filled.ArrowDropDown, null)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            fonts.forEach { fontName ->
-                DropdownMenuItem(text = { Text(fontName) }, onClick = { onFontSelected(fontName); expanded = false })
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = true }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("فونت برنامه", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = selectedFont,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = "انتخاب فونت")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                fonts.forEach { fontName ->
+                    DropdownMenuItem(text = { Text(fontName) }, onClick = { onFontSelected(fontName); expanded = false })
+                }
             }
         }
     }

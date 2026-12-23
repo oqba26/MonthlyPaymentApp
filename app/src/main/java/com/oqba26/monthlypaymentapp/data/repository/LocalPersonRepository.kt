@@ -85,6 +85,12 @@ class LocalPersonRepository(
                 personDao.insertAll(listOf(p))
                 syncQueueDao.insert(SyncQueue(entityId = p.id, type = SyncType.PERSON, operation = SyncOperation.INSERT))
             }
+            // محافظت نهایی: اگر سرور لیست اشخاص را کاملاً خالی برگرداند ولی روی گوشی داده وجود دارد،
+            // احتمالاً توکن/قاعده دسترسی سرور پاسخ خالی برگردانده است؛ هیچ رکورد محلی پاک نمی‌شود.
+            if (persons.isEmpty() && localPersons.isNotEmpty()) {
+                return@withTransaction
+            }
+
             // رکوردهایی که قبلاً سینک شده بودند ولی روی سرور حذف شده‌اند، از دیتابیس محلی هم حذف می‌شوند
             val deletedPersonIds = localPersons
                 .filter { !it.needsSync && it.id !in serverPersonIds && it.id !in pendingIds && it.id !in syncedPersonGraceIds }
@@ -172,12 +178,19 @@ class LocalPersonRepository(
      *  - آیتم‌های قدیمی به رکوردهای پاک‌شده اشاره می‌کردند.
      *  - داده‌ی بازیابی‌شده هرگز به سرور نمی‌رفت، پس اولین سینکِ بعدی دوباره پاکش می‌کرد.
      */
-    suspend fun restoreBackup(backupData: BackupData) {
+    suspend fun restoreBackup(
+        backupData: BackupData,
+        extraServerPersonIds: Set<String> = emptySet(),
+        extraServerPaymentIds: Set<String> = emptySet(),
+    ) {
         recentlyDeletedPersonIds.clear()
         recentlyDeletedPaymentIds.clear()
         recentlySyncedPersonIds.clear()
         recentlySyncedPaymentIds.clear()
         database.withTransaction {
+            val existingPersonIds = personDao.getAllPersons().map { it.id }.toSet()
+            val existingPaymentIds = paymentDao.getAllPayments().map { it.id }.toSet()
+
             personDao.deleteAll()
             paymentDao.deleteAllPaymentRecords()
             syncQueueDao.deleteAll()
@@ -189,8 +202,30 @@ class LocalPersonRepository(
             }
             val safePayments = backupData.payments.map { it.copy(needsSync = true) }
 
+            val restoredPersonIds = safePersons.map { it.id }.toSet()
+            val restoredPaymentIds = safePayments.map { it.id }.toSet()
+
+            val removedPersonIds = (existingPersonIds + extraServerPersonIds) - restoredPersonIds
+            val removedPaymentIds = (existingPaymentIds + extraServerPaymentIds) - restoredPaymentIds
+
+            recentlyDeletedPersonIds.addAll(removedPersonIds)
+            recentlyDeletedPaymentIds.addAll(removedPaymentIds)
+
             personDao.insertAll(safePersons)
             paymentDao.insertAllPaymentRecords(safePayments)
+
+            // حذف رکوردهایی که روی گوشی یا سرور بوده ولی در نسخه پشتیبان نیستند
+            // تا در سینک بعدی دوباره برنگردند.
+            removedPaymentIds.forEach { id ->
+                syncQueueDao.insert(
+                    SyncQueue(entityId = id, type = SyncType.PAYMENT, operation = SyncOperation.DELETE)
+                )
+            }
+            removedPersonIds.forEach { id ->
+                syncQueueDao.insert(
+                    SyncQueue(entityId = id, type = SyncType.PERSON, operation = SyncOperation.DELETE)
+                )
+            }
 
             // همه‌ی رکوردهای بازیابی‌شده باید دوباره به سرور برسند.
             safePersons.forEach {

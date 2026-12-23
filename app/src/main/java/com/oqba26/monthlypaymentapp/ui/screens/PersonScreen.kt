@@ -126,13 +126,6 @@ fun PersonScreen(
     val dailyReconciliation by viewModel.dailyReconciliation.collectAsState()
     val showDailyReconciliationDialog by viewModel.showDailyReconciliationDialog.collectAsState()
 
-    LaunchedEffect(uiState.unpaidPersons, uiState.paidPersons) {
-        val allPersons = uiState.unpaidPersons + uiState.paidPersons
-        if (allPersons.isNotEmpty()) {
-            contactViewModel.checkContactsForMissingNumbers(allPersons)
-        }
-    }
-
     var personToArchive by remember { mutableStateOf<PersonUiModel?>(null) }
     var personForBulkPayment by remember { mutableStateOf<PersonUiModel?>(null) }
     val showBulkSelection = contactState.showBulkSmsDialog
@@ -391,8 +384,19 @@ fun PersonScreen(
         val currentCategory by viewModel.currentCategory.collectAsState()
         AddNewPersonDialog(
             isMosqueCategory = currentCategory == "mosque",
-            onConfirm = { name, phone, isAnon, commitment, month, year, initialPayment ->
-                viewModel.onEvent(PersonScreenEvent.AddPerson(name, phone, isAnon, commitment, month, year, initialPayment))
+            onConfirm = { name, phone, isAnon, commitment, month, year, initialPayment, initialPaymentMethod ->
+                viewModel.onEvent(
+                    PersonScreenEvent.AddPerson(
+                        name = name,
+                        phoneNumber = phone,
+                        isAnonymous = isAnon,
+                        monthlyCommitment = commitment,
+                        startMonth = month,
+                        startYear = year,
+                        initialPaymentAmount = initialPayment,
+                        initialPaymentMethod = initialPaymentMethod
+                    )
+                )
                 viewModel.onDismissAddPersonDialog()
             },
             onDismiss = { viewModel.onDismissAddPersonDialog() },
@@ -418,19 +422,20 @@ fun PersonScreen(
         val isMosque = currentCategory == "mosque"
         val commitment = if (person.monthlyCommitment > 0) person.monthlyCommitment else defaultPaymentAmount
         BulkPaymentDialog(
-            availableMonths = person.unpaidMonths,
+            availablePeriods = person.unpaidPeriods,
             defaultAmount = commitment,
             commitmentAmount = if (isMosque) 0.0 else commitment,
-            monthRemainingAmounts = person.unpaidMonthRemainingAmounts,
-            onConfirm = { monthAmounts: Map<Int, Double>, paymentMethod: String ->
+            periodRemainingAmounts = person.unpaidPeriodRemainingAmounts,
+            periodCommitmentAmounts = person.unpaidPeriodCommitmentAmounts,
+            onConfirm = { periodAmounts: Map<Int, Double>, paymentMethod: String ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddBulkPayments(
                         personId = person.id,
-                        months = monthAmounts.keys.toList(),
-                        year = getCurrentShamsiYear(),
+                        months = emptyList(),
+                        year = 0,
                         amount = commitment,
                         paymentMethod = paymentMethod,
-                        monthAmounts = monthAmounts
+                        periodAmounts = periodAmounts
                     )
                 )
                 personForBulkPayment = null
@@ -478,16 +483,6 @@ fun PersonScreen(
                 onCancel = { contactViewModel.cancelBulkSms() }
             )
         }
-    }
-
-    contactState.contactSuggestions.firstOrNull()?.let { suggestion ->
-        ContactSuggestionDialog(
-            suggestion = suggestion,
-            onConfirm = { phone -> 
-                contactViewModel.confirmContactSuggestion(suggestion.personId, suggestion.personName, phone) 
-            },
-            onDismiss = { contactViewModel.dismissContactSuggestion(suggestion) }
-        )
     }
 }
 

@@ -3,6 +3,7 @@ package com.oqba26.monthlypaymentapp.viewmodel
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
+import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 
 data class PersonUiModel(
     val id: String,
@@ -18,6 +19,9 @@ data class PersonUiModel(
     val unpaidMonthsNames: List<String> = emptyList(),
     val unpaidMonths: List<Int> = emptyList(),
     val unpaidMonthRemainingAmounts: Map<Int, Double> = emptyMap(),
+    val unpaidPeriods: List<YearMonthPeriod> = emptyList(),
+    val unpaidPeriodRemainingAmounts: Map<Int, Double> = emptyMap(),
+    val unpaidPeriodCommitmentAmounts: Map<Int, Double> = emptyMap(),
     val currentMonthPaidAmount: Double = 0.0,
     val currentMonthRemainingAmount: Double = 0.0,
     val needsSync: Boolean = false,
@@ -86,8 +90,9 @@ sealed class PersonScreenEvent {
         val isAnonymous: Boolean = false,
         val monthlyCommitment: Double = 0.0,
         val startMonth: Int = 1,
-        val startYear: Int = 1403,
-        val initialPaymentAmount: Double = 0.0
+        val startYear: Int = 1405,
+        val initialPaymentAmount: Double = 0.0,
+        val initialPaymentMethod: String = PaymentMethod.POS.code
     ) : PersonScreenEvent()
     data class UpdatePerson(
         val personId: String,
@@ -145,7 +150,8 @@ sealed class PersonScreenEvent {
         val amount: Double,
         val paymentMethod: String = PaymentMethod.POS.code,
         val surplusAmount: Double = 0.0,
-        val monthAmounts: Map<Int, Double> = emptyMap()
+        val monthAmounts: Map<Int, Double> = emptyMap(),
+        val periodAmounts: Map<Int, Double> = emptyMap()
     ) : PersonScreenEvent()
     data class ExportYearlyReport(val year: Int) : PersonScreenEvent()
 

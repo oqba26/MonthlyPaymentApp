@@ -1,32 +1,23 @@
 package com.oqba26.monthlypaymentapp.viewmodel
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.provider.ContactsContract
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.oqba26.monthlypaymentapp.core.manager.SmsManager
-import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
-import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
 import com.oqba26.monthlypaymentapp.utils.areNamesSimilar
 import com.oqba26.monthlypaymentapp.utils.normalizePhoneNumber
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class ContactUiState(
-    val contactSuggestions: List<ContactSuggestion> = emptyList(),
     val bulkSmsQueue: List<PersonUiModel> = emptyList(),
     val currentBulkIndex: Int = -1,
     val selectedCardForBulk: String? = null,
@@ -38,8 +29,6 @@ data class ContactUiState(
 @HiltViewModel
 class ContactViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val localPersonRepository: LocalPersonRepository,
-    private val settingsRepository: SettingsRepository,
     private val smsManager: SmsManager
 ) : ViewModel() {
 
@@ -116,31 +105,6 @@ class ContactViewModel @Inject constructor(
         _uiState.update { it.copy(bulkSmsQueue = emptyList(), currentBulkIndex = -1) }
     }
 
-    fun checkContactsForMissingNumbers(persons: List<PersonUiModel>) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return
-
-        viewModelScope.launch {
-            val ignoredIds = settingsRepository.ignoredContactSuggestionsFlow.first()
-            val personsWithoutPhone = persons.filter {
-                !it.isAnonymous && it.phoneNumber.isNullOrBlank() && !ignoredIds.contains(it.id)
-            }
-
-            if (personsWithoutPhone.isEmpty()) {
-                _uiState.update { it.copy(contactSuggestions = emptyList()) }
-                return@launch
-            }
-
-            val allContacts = withContext(Dispatchers.IO) { readAllDeviceContacts() }
-            val suggestions = personsWithoutPhone.mapNotNull { person ->
-                val matches = allContacts
-                    .filter { areNamesSimilar(person.name, it.nameInContacts) }
-                    .distinctBy { it.phoneNumber }
-                if (matches.isNotEmpty()) ContactSuggestion(person.id, person.name, matches) else null
-            }
-            _uiState.update { it.copy(contactSuggestions = suggestions) }
-        }
-    }
-
     fun findSimilarContacts(name: String): List<ContactMatch> {
         return readAllDeviceContacts()
             .filter { areNamesSimilar(name, it.nameInContacts) }
@@ -171,30 +135,5 @@ class ContactViewModel @Inject constructor(
             }
         }
         return contacts
-    }
-
-    fun confirmContactSuggestion(personId: String, personName: String, phoneNumber: String) {
-        viewModelScope.launch {
-            val currentPerson = localPersonRepository.getPersonById(personId)
-            if (currentPerson != null) {
-                val updated = currentPerson.copy(
-                    name = currentPerson.name.ifBlank { personName.trim() },
-                    phoneNumber = phoneNumber.trim(),
-                )
-                localPersonRepository.updatePersonLocally(updated)
-            }
-            _uiState.update { state ->
-                state.copy(contactSuggestions = state.contactSuggestions.filter { it.personId != personId })
-            }
-        }
-    }
-
-    fun dismissContactSuggestion(suggestion: ContactSuggestion) {
-        viewModelScope.launch {
-            settingsRepository.ignoreContactSuggestion(suggestion.personId)
-            _uiState.update { state ->
-                state.copy(contactSuggestions = state.contactSuggestions.filter { it.personId != suggestion.personId })
-            }
-        }
     }
 }

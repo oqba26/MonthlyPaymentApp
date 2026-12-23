@@ -352,49 +352,79 @@ class PocketBaseClient(
     }
 
     /**
-     * حذف رکورد بر اساس فیلتر
+     * حذف تمام رکوردهای مطابق فیلتر با پیمایش کامل صفحات.
+     *
+     * پس از حذف هر دسته، دوباره صفحه ۱ درخواست می‌شود چون با حذف رکوردها،
+     * صفحات بعدی به صفحه ۱ شیفت می‌کنند. اگر در یک دور هیچ رکوردی حذف نشود،
+     * حلقه با `false` خارج می‌شود تا از حلقه بی‌نهایت جلوگیری شود.
      */
     suspend fun deleteRecordByFilter(
         collectionName: String,
-        filterQuery: String
+        filterQuery: String,
+        perPage: Int = 500,
     ): Boolean {
-        return try {
+        try {
             val cleanBaseUrl = baseUrl.trimEnd('/')
-            val searchResp = httpClient.get("$cleanBaseUrl/api/collections/$collectionName/records") {
-                parameter("filter", filterQuery)
-                authToken?.let { token ->
-                    header(HttpHeaders.Authorization, "Bearer $token")
-                }
-            }
+            var allDeleted = true
+            val attemptedIds = mutableSetOf<String>()
 
-            if (searchResp.status.isSuccess()) {
+            while (true) {
+                val searchResp = httpClient.get("$cleanBaseUrl/api/collections/$collectionName/records") {
+                    parameter("page", 1)
+                    parameter("perPage", perPage)
+                    parameter("filter", filterQuery)
+                    authToken?.let { token ->
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
+                }
+
+                if (!searchResp.status.isSuccess()) {
+                    Log.e(TAG, "خطا در جستجو برای حذف $collectionName ($filterQuery): ${searchResp.status.value}")
+                    return false
+                }
+
                 val jsonText = searchResp.bodyAsText()
                 val parsed = json.parseToJsonElement(jsonText).jsonObject
                 val items = parsed["items"]?.jsonArray
-                return if (!items.isNullOrEmpty()) {
-                    var allDeleted = true
-                    for (item in items) {
-                        val pbId = item.jsonObject["id"]?.jsonPrimitive?.content
-                        if (pbId != null) {
-                            val ok = deleteRecord(collectionName, pbId)
-                            if (!ok) allDeleted = false
-                        }
+                if (items.isNullOrEmpty()) {
+                    return allDeleted
+                }
+
+                val remainingItems = items.mapNotNull { item ->
+                    item.jsonObject["id"]?.jsonPrimitive?.content
+                }.filter { it !in attemptedIds }
+
+                if (remainingItems.isEmpty()) {
+                    return false
+                }
+
+                var deletedInRound = 0
+                for (pbId in remainingItems) {
+                    attemptedIds.add(pbId)
+                    val ok = deleteRecord(collectionName, pbId)
+                    if (ok) {
+                        deletedInRound++
+                    } else {
+                        allDeleted = false
                     }
-                    allDeleted
-                } else {
-                    // هیچ رکوردی با این مشخصات روی سرور نیست (یا قبلاً حذف شده)؛ وضعیت نهایی حاصل است
-                    true
+                }
+
+                if (deletedInRound == 0) {
+                    return false
                 }
             }
-            false
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "خطا در حذف رکورد برای $collectionName ($filterQuery)", e)
-            false
+            return false
         }
     }
 
     /**
-     * آپسرت رکورد (اگر بر اساس فیلتر وجود داشت ویرایش می‌شود وگرنه ایجاد می‌شود)
+     * آپسرت رکورد (اگر بر اساس فیلتر وجود داشت ویرایش می‌شود وگرنه ایجاد می‌شود).
+     * در صورت تداخل همزمان هنگام ایجاد (خطای ۴۰۰ به علت ایجاد توسط دستگاه دیگر)،
+     * دوباره جستجو کرده و به‌روزرسانی را انجام می‌دهد.
      */
     suspend inline fun <reified T> upsertRecord(
         collectionName: String,
@@ -403,30 +433,56 @@ class PocketBaseClient(
     ) {
         try {
             val cleanBaseUrl = baseUrl.trimEnd('/')
-            val searchResp = httpClient.get("$cleanBaseUrl/api/collections/$collectionName/records") {
-                parameter("filter", filterQuery)
-                authToken?.let { token ->
-                    header(HttpHeaders.Authorization, "Bearer $token")
+            val existingPbId = findFirstRecordIdByFilter(cleanBaseUrl, collectionName, filterQuery)
+            if (existingPbId != null) {
+                updateRecord(collectionName, existingPbId, body)
+                return
+            }
+
+            try {
+                createRecord(collectionName, body)
+            } catch (createError: PocketBaseHttpException) {
+                if (createError.statusCode == 400) {
+                    val racedId = findFirstRecordIdByFilter(cleanBaseUrl, collectionName, filterQuery)
+                    if (racedId != null) {
+                        updateRecord(collectionName, racedId, body)
+                        return
+                    }
                 }
+                throw createError
             }
-
-            if (!searchResp.status.isSuccess()) {
-                val errorText = searchResp.bodyAsText()
-                throw PocketBaseHttpException(searchResp.status.value, "خطا در جستجوی رکورد $collectionName (${searchResp.status.value}): $errorText")
-            }
-
-            val jsonText = searchResp.bodyAsText()
-            val parsed = json.parseToJsonElement(jsonText).jsonObject
-            val items = parsed["items"]?.jsonArray
-            val existingPbId = items?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.content
-
-            existingPbId?.let {
-                updateRecord(collectionName, it, body)
-            } ?: createRecord(collectionName, body)
         } catch (e: Exception) {
             Log.e(TAG, "خطا در upsert برای $collectionName ($filterQuery)", e)
             throw e
         }
+    }
+
+    @PublishedApi
+    internal suspend fun findFirstRecordIdByFilter(
+        cleanBaseUrl: String,
+        collectionName: String,
+        filterQuery: String,
+    ): String? {
+        val searchResp = httpClient.get("$cleanBaseUrl/api/collections/$collectionName/records") {
+            parameter("page", 1)
+            parameter("perPage", 1)
+            parameter("filter", filterQuery)
+            authToken?.let { token ->
+                header(HttpHeaders.Authorization, "Bearer $token")
+            }
+        }
+
+        if (!searchResp.status.isSuccess()) {
+            val errorText = searchResp.bodyAsText()
+            throw PocketBaseHttpException(
+                searchResp.status.value,
+                "خطا در جستجوی رکورد $collectionName (${searchResp.status.value}): $errorText"
+            )
+        }
+
+        val parsed = json.parseToJsonElement(searchResp.bodyAsText()).jsonObject
+        val items = parsed["items"]?.jsonArray
+        return items?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.content
     }
 
     /**

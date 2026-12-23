@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
+import com.oqba26.monthlypaymentapp.ui.screens.PaymentMethodSelector
 import com.oqba26.monthlypaymentapp.utils.PersianDigitsTransformation
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
@@ -185,7 +187,7 @@ fun ContactSuggestionDialog(
 @Composable
 fun AddNewPersonDialog(
     isMosqueCategory: Boolean = false,
-    onConfirm: (String, String, Boolean, Double, Int, Int, Double) -> Unit,
+    onConfirm: (String, String, Boolean, Double, Int, Int, Double, String) -> Unit,
     onDismiss: () -> Unit,
     onSearchContact: (String) -> List<ContactMatch>
 ) {
@@ -194,6 +196,8 @@ fun AddNewPersonDialog(
     var isAnonymous by remember { mutableStateOf(value = false) }
     var monthlyCommitment by remember { mutableStateOf("") }
     var initialPaymentAmount by remember { mutableStateOf("") }
+    var initialPaymentMethod by remember { mutableStateOf(PaymentMethod.POS) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val currentShamsiYear = getCurrentShamsiYear()
     val currentShamsiMonth = getCurrentShamsiMonth()
@@ -379,6 +383,10 @@ fun AddNewPersonDialog(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 visualTransformation = PersianNumberVisualTransformation()
                             )
+                            PaymentMethodSelector(
+                                selectedMethod = initialPaymentMethod,
+                                onMethodSelected = { initialPaymentMethod = it }
+                            )
                         } else {
                             OutlinedTextField(
                                 value = monthlyCommitment,
@@ -463,13 +471,23 @@ fun AddNewPersonDialog(
                     ) {
                         Button(
                             onClick = {
-                                if (isAnonymous || name.isNotBlank()) {
+                                if (!isSubmitting && (isAnonymous || name.isNotBlank())) {
+                                    isSubmitting = true
                                     val commitment = monthlyCommitment.toDoubleOrNull() ?: 0.0
                                     val initial = initialPaymentAmount.toDoubleOrNull() ?: 0.0
-                                    onConfirm(name, phoneNumber, isAnonymous, commitment, startMonth, startYear, initial)
+                                    onConfirm(
+                                        name,
+                                        phoneNumber,
+                                        isAnonymous,
+                                        commitment,
+                                        startMonth,
+                                        startYear,
+                                        initial,
+                                        initialPaymentMethod.code
+                                    )
                                 }
                             },
-                            enabled = isAnonymous || name.isNotBlank()
+                            enabled = !isSubmitting && (isAnonymous || name.isNotBlank())
                         ) {
                             Text(if (isAnonymous) "ثبت کمک" else "افزودن")
                         }

@@ -154,13 +154,19 @@ fun PersonDetailScreen(
     val personCommitment = if ((detailState.person?.monthlyCommitment ?: 0.0) > 0) {
         detailState.person!!.monthlyCommitment
     } else defaultPaymentAmount
-    val effectiveCommitmentForSurplus = if (isMosque) 0.0 else personCommitment
+    val isAnonymousPerson = detailState.person?.isAnonymous == true
+    val effectiveCommitmentForSurplus = if (isMosque || isAnonymousPerson) 0.0 else personCommitment
 
     editingPayment?.let { payment ->
         val monthStateForEdit = detailState.monthStates.find { it.month == payment.shamsiMonth }
         val otherPaidInMonth = ((monthStateForEdit?.paidAmount ?: payment.amount) - payment.amount).coerceAtLeast(0.0)
-        val commitmentForThisRecord = if (effectiveCommitmentForSurplus > 0.0) {
-            (effectiveCommitmentForSurplus - otherPaidInMonth).coerceAtLeast(0.0)
+        val monthCommitment = if (isMosque || isAnonymousPerson) {
+            0.0
+        } else {
+            monthStateForEdit?.commitmentAmount?.takeIf { it > 0.0 } ?: effectiveCommitmentForSurplus
+        }
+        val commitmentForThisRecord = if (monthCommitment > 0.0) {
+            (monthCommitment - otherPaidInMonth).coerceAtLeast(0.0)
         } else {
             0.0
         }
@@ -189,9 +195,10 @@ fun PersonDetailScreen(
         val monthName = getPersianMonthName(month)
         val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
         val monthModel = detailState.monthStates.find { it.month == month }
-        val isPartial = !isMosque && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
-        val targetAmount = if (isPartial) monthModel.remainingAmount else personCommitment
-        val targetCommitment = if (isMosque) 0.0 else targetAmount
+        val monthCommitment = monthModel?.commitmentAmount?.takeIf { it > 0.0 } ?: personCommitment
+        val isPartial = !isMosque && !isAnonymousPerson && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
+        val targetAmount = if (isPartial) monthModel.remainingAmount else monthCommitment
+        val targetCommitment = if (isMosque || isAnonymousPerson) 0.0 else targetAmount
 
         val isCurrentMonth = (month == getCurrentShamsiMonth()) && (detailState.selectedYear == getCurrentShamsiYear())
         val initialDesc = when {
@@ -340,18 +347,20 @@ fun UpdatePersonDialog(
                         fontWeight = FontWeight.Bold
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isAnonymous = !isAnonymous },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = isAnonymous,
-                            onCheckedChange = { isAnonymous = it }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("ثبت به صورت خیر ناشناس")
+                    if (isMosqueCategory) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isAnonymous = !isAnonymous },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isAnonymous,
+                                onCheckedChange = { isAnonymous = it }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("ثبت به صورت خیر ناشناس")
+                        }
                     }
 
                     OutlinedTextField(

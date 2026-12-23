@@ -14,6 +14,7 @@ import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinato
 import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
 import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
+import com.oqba26.monthlypaymentapp.utils.OFFICIAL_START_PERIOD_KEY
 import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiDay
 import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiMonth
@@ -21,6 +22,8 @@ import com.oqba26.monthlypaymentapp.utils.getCurrentShamsiYear
 import com.oqba26.monthlypaymentapp.utils.getDeviceHardwareId
 import com.oqba26.monthlypaymentapp.utils.getDeviceModelName
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
+import com.oqba26.monthlypaymentapp.utils.getSalaryTargetYearMonth
+import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -160,6 +163,9 @@ class SettingsViewModel @Inject constructor(
     val allDevices: StateFlow<List<DeviceRecord>> = networkRepository.getDevicesFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val revokedDeviceIds: StateFlow<Set<String>> = networkRepository.getRevokedDeviceIdsFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
     private val _toastMessage = MutableSharedFlow<String>()
     val toastMessage = _toastMessage.asSharedFlow()
 
@@ -199,8 +205,9 @@ class SettingsViewModel @Inject constructor(
                 return "امکان بررسی وضعیت دستگاه‌ها از سرور وجود ندارد"
             }
             val devices = (devicesLookup as NetworkRepository.DevicesLookupResult.Loaded).devices
-            val hasAnyServerAdmin = devices.any { it.isAdmin }
-            if (hasAnyServerAdmin) {
+            val currentDeviceIsAdmin = devices.any { it.deviceId == currentDeviceId && it.isAdmin }
+            val hasAnyOtherServerAdmin = devices.any { it.deviceId != currentDeviceId && it.isAdmin }
+            if (hasAnyOtherServerAdmin && !currentDeviceIsAdmin) {
                 return "رمز ارشد هنوز روی سرور ثبت نشده است؛ ابتدا برنامه را روی دستگاه مدیر کل باز کنید یا رمز ارشد را تنظیم نمایید"
             }
 
@@ -264,6 +271,42 @@ class SettingsViewModel @Inject constructor(
             if (!isMasterDevice.value) return@launch
             networkRepository.deleteDeviceRecord(device.id)
             _toastMessage.emit("دستگاه از لیست حذف شد")
+        }
+    }
+
+    fun revokeDevice(device: DeviceRecord) {
+        viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
+            val currentRevoked = revokedDeviceIds.value
+            val updated = currentRevoked + device.deviceId
+            val synced = networkRepository.saveRevokedDeviceIds(updated)
+            if (synced) {
+                // پاک کردن توکن اعلان دستگاه مسدودشده تا نوتیفیکیشن هم دریافت نکند
+                networkRepository.updateDeviceFcmToken(
+                    deviceId = device.deviceId,
+                    fcmToken = "",
+                    deviceName = device.deviceName,
+                    isMaster = false
+                )
+                val name = device.deviceName.ifBlank { "دستگاه" }
+                _toastMessage.emit("دستگاه $name از حساب خارج و مسدود شد")
+            } else {
+                _toastMessage.emit("خطا در ثبت مسدودیت روی سرور؛ اتصال اینترنت را بررسی کنید")
+            }
+        }
+    }
+
+    fun unrevokeDevice(device: DeviceRecord) {
+        viewModelScope.launch {
+            if (!isMasterDevice.value) return@launch
+            val updated = revokedDeviceIds.value - device.deviceId
+            val synced = networkRepository.saveRevokedDeviceIds(updated)
+            if (synced) {
+                val name = device.deviceName.ifBlank { "دستگاه" }
+                _toastMessage.emit("اجازه ورود مجدد برای $name فعال شد")
+            } else {
+                _toastMessage.emit("خطا در ثبت روی سرور؛ اتصال اینترنت را بررسی کنید")
+            }
         }
     }
 
@@ -380,7 +423,12 @@ class SettingsViewModel @Inject constructor(
             if (!current.contains(cardNumber)) {
                 current.add(cardNumber)
                 settingsRepository.saveCardNumbers(current)
-                _toastMessage.emit("شماره کارت اضافه شد")
+                val synced = networkRepository.saveCardNumbers(current)
+                settingsRepository.setCardNumbersPendingSync(!synced)
+                _toastMessage.emit(
+                    if (synced) "شماره کارت اضافه و روی سرور همگام‌سازی شد"
+                    else "شماره کارت ذخیره شد (در انتظار همگام‌سازی با سرور)"
+                )
             }
         }
     }
@@ -394,7 +442,12 @@ class SettingsViewModel @Inject constructor(
             val current = cardNumbers.value.toMutableList()
             if (current.remove(cardNumber)) {
                 settingsRepository.saveCardNumbers(current)
-                _toastMessage.emit("شماره کارت حذف شد")
+                val synced = networkRepository.saveCardNumbers(current)
+                settingsRepository.setCardNumbersPendingSync(!synced)
+                _toastMessage.emit(
+                    if (synced) "شماره کارت حذف و روی سرور همگام‌سازی شد"
+                    else "شماره کارت حذف شد (در انتظار همگام‌سازی با سرور)"
+                )
             }
         }
     }
@@ -410,12 +463,30 @@ class SettingsViewModel @Inject constructor(
                 _toastMessage.emit("مبلغ پیش‌فرض باید بیشتر از صفر باشد")
                 return@launch
             }
+            val oldAmount = settingsRepository.getSavedDefaultPaymentAmount() ?: SettingsRepository.FALLBACK_AMOUNT
+            val currentOverrides = settingsRepository.salaryCycleOverridesFlow.first()
+            val (effectiveYear, effectiveMonth) = getSalaryTargetYearMonth(cycleOverrides = currentOverrides)
+            val effectivePeriodKey = maxOf(effectiveYear * 100 + effectiveMonth, OFFICIAL_START_PERIOD_KEY)
+
+            val updatedHistory = settingsRepository.getDefaultCommitmentHistory().toMutableMap()
+            if (updatedHistory.isEmpty() && oldAmount > 0.0 && effectivePeriodKey > OFFICIAL_START_PERIOD_KEY) {
+                updatedHistory[OFFICIAL_START_PERIOD_KEY] = oldAmount
+            }
+            updatedHistory[effectivePeriodKey] = amountAsDouble
+
             settingsRepository.saveDefaultPaymentAmount(amountAsDouble)
-            val synced = networkRepository.saveDefaultPaymentAmount(amountAsDouble)
-            settingsRepository.setDefaultPaymentAmountPendingSync(!synced)
+            settingsRepository.saveDefaultCommitmentHistory(updatedHistory)
+            val syncedAmount = networkRepository.saveDefaultPaymentAmount(amountAsDouble)
+            val syncedHistory = networkRepository.saveDefaultCommitmentHistory(updatedHistory)
+            settingsRepository.setDefaultPaymentAmountPendingSync(!syncedAmount)
+            settingsRepository.setCommitmentHistoryPendingSync(!syncedHistory)
+            val effectiveLabel = "${getPersianMonthName(effectiveMonth)} ${effectiveYear.toString().toPersianDigits()}"
             _toastMessage.emit(
-                if (synced) "مبلغ پیش‌فرض ذخیره و روی سرور همگام‌سازی شد"
-                else "مبلغ پیش‌فرض ذخیره شد (در انتظار همگام‌سازی با سرور)"
+                if (syncedAmount && syncedHistory) {
+                    "مبلغ پیش‌فرض از $effectiveLabel به بعد ذخیره و همگام‌سازی شد (ماه‌های قبل تغییر نکردند)"
+                } else {
+                    "مبلغ پیش‌فرض از $effectiveLabel به بعد ذخیره شد (در انتظار همگام‌سازی با سرور)"
+                }
             )
         }
     }
@@ -443,7 +514,13 @@ class SettingsViewModel @Inject constructor(
 
     fun restoreSnapshot(info: SnapshotInfo) {
         viewModelScope.launch {
-            val ok = backupManager.restoreSnapshot(info.file)
+            val serverPersonIds = networkRepository.getPersonsFlow().first().map { it.id }.toSet()
+            val serverPaymentIds = networkRepository.getPaymentsFlow().first().map { it.id }.toSet()
+            val ok = backupManager.restoreSnapshot(
+                file = info.file,
+                extraServerPersonIds = serverPersonIds,
+                extraServerPaymentIds = serverPaymentIds,
+            )
             _toastMessage.emit(
                 if (ok) "اطلاعات از نسخه‌ی خودکار بازگردانی شد. لطفاً برنامه را مجدد اجرا کنید."
                 else "بازگردانی ناموفق بود؛ فایل پشتیبان سالم نیست."
@@ -458,7 +535,13 @@ class SettingsViewModel @Inject constructor(
                 val backupData = json.decodeFromString<BackupData>(jsonString)
                 // قبل از جایگزینی، وضعیت فعلی نگه داشته می‌شود تا راه برگشت بسته نشود.
                 backupManager.createSnapshot(BackupManager.REASON_BEFORE_RESTORE)
-                localPersonRepository.restoreBackup(backupData)
+                val serverPersonIds = networkRepository.getPersonsFlow().first().map { it.id }.toSet()
+                val serverPaymentIds = networkRepository.getPaymentsFlow().first().map { it.id }.toSet()
+                localPersonRepository.restoreBackup(
+                    backupData = backupData,
+                    extraServerPersonIds = serverPersonIds,
+                    extraServerPaymentIds = serverPaymentIds,
+                )
                 _toastMessage.emit("اطلاعات با موفقیت بازیابی شد! لطفاً برنامه را مجدد اجرا کنید.")
             } catch (_: Exception) {
                 _toastMessage.emit("خطا در بازیابی اطلاعات: فایل نامعتبر است.")

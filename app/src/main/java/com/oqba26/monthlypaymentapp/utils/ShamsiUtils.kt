@@ -11,6 +11,79 @@ import java.util.Date
 import java.util.Locale
 
 const val CYCLE_START_DAY = 28
+const val OFFICIAL_START_YEAR = 1405
+const val OFFICIAL_START_MONTH = 1
+const val OFFICIAL_START_PERIOD_KEY = OFFICIAL_START_YEAR * 100 + OFFICIAL_START_MONTH
+
+data class YearMonthPeriod(
+    val year: Int,
+    val month: Int
+) : Comparable<YearMonthPeriod> {
+    val periodKey: Int
+        get() = year * 100 + month
+
+    fun toStorageKey(): String = "$year-${month.toString().padStart(2, '0')}"
+
+    fun next(): YearMonthPeriod =
+        if (month == 12) YearMonthPeriod(year + 1, 1)
+        else YearMonthPeriod(year, month + 1)
+
+    fun formatLabel(includeYear: Boolean): String =
+        if (includeYear) "${getPersianMonthName(month)} ${year.toString().toPersianDigits()}"
+        else getPersianMonthName(month)
+
+    override fun compareTo(other: YearMonthPeriod): Int {
+        val yearCmp = year.compareTo(other.year)
+        return if (yearCmp != 0) yearCmp else month.compareTo(other.month)
+    }
+
+    companion object {
+        fun fromPeriodKey(periodKey: Int): YearMonthPeriod =
+            YearMonthPeriod(year = periodKey / 100, month = periodKey % 100)
+    }
+}
+
+fun enumerateYearMonthPeriods(
+    fromYear: Int,
+    fromMonth: Int,
+    toYear: Int,
+    toMonth: Int
+): List<YearMonthPeriod> {
+    val start = YearMonthPeriod(fromYear, fromMonth.coerceIn(1, 12))
+    val end = YearMonthPeriod(toYear, toMonth.coerceIn(1, 12))
+    if (start > end) return emptyList()
+    val result = mutableListOf<YearMonthPeriod>()
+    var cursor = start
+    while (cursor <= end) {
+        result += cursor
+        cursor = cursor.next()
+    }
+    return result
+}
+
+fun encodeCommitmentHistory(history: Map<Int, Double>): String {
+    if (history.isEmpty()) return "{}"
+    val rawMap = history.entries
+        .filter { it.key > 0 && it.value > 0.0 }
+        .sortedBy { it.key }
+        .associate { (periodKey, amount) ->
+            YearMonthPeriod.fromPeriodKey(periodKey).toStorageKey() to amount
+        }
+    return cycleOverridesJson.encodeToString(rawMap)
+}
+
+fun decodeCommitmentHistory(raw: String): Map<Int, Double> {
+    if (raw.isBlank()) return emptyMap()
+    return try {
+        val parsed = cycleOverridesJson.decodeFromString<Map<String, Double>>(raw)
+        parsed.mapNotNull { (keyStr, amount) ->
+            val key = parseCollectionCycleKeyOrNull(keyStr) ?: return@mapNotNull null
+            if (amount <= 0.0) null else (key.startYear * 100 + key.startMonth) to amount
+        }.toMap()
+    } catch (_: Exception) {
+        emptyMap()
+    }
+}
 
 private val cycleOverridesJson = Json {
     ignoreUnknownKeys = true

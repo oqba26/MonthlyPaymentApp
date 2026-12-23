@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
+import com.oqba26.monthlypaymentapp.utils.decodeCommitmentHistory
 import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
+import com.oqba26.monthlypaymentapp.utils.encodeCommitmentHistory
 import com.oqba26.monthlypaymentapp.utils.encodeCycleOverrides
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -43,6 +45,9 @@ class SettingsRepository(context: Context) {
         val REALTIME_NOTIFICATIONS_ENABLED = booleanPreferencesKey("realtime_notifications_enabled")
         val SALARY_CYCLE_OVERRIDES = stringPreferencesKey("salary_cycle_overrides")
         val PENDING_DEFAULT_PAYMENT_AMOUNT_SYNC = booleanPreferencesKey("pending_default_payment_amount_sync")
+        val DEFAULT_COMMITMENT_HISTORY = stringPreferencesKey("default_commitment_history")
+        val PENDING_COMMITMENT_HISTORY_SYNC = booleanPreferencesKey("pending_commitment_history_sync")
+        val PENDING_CARD_NUMBERS_SYNC = booleanPreferencesKey("pending_card_numbers_sync")
 
         /** آخرین versionCodeی که با آن اجرا شده — مبنای تشخیص ارتقای نسخه برای گرفتن snapshot. */
         val LAST_RUN_VERSION_CODE = intPreferencesKey("last_run_version_code")
@@ -70,6 +75,18 @@ class SettingsRepository(context: Context) {
 
     suspend fun saveCardNumbers(cards: List<String>) {
         dataStore.edit { it[CARD_NUMBERS] = cards.joinToString("|") }
+    }
+
+    suspend fun getCardNumbers(): List<String> {
+        val raw = dataStore.data.first()[CARD_NUMBERS] ?: ""
+        return if (raw.isBlank()) emptyList() else raw.split("|").filter { it.isNotBlank() }
+    }
+
+    suspend fun isCardNumbersPendingSync(): Boolean =
+        dataStore.data.first()[PENDING_CARD_NUMBERS_SYNC] ?: false
+
+    suspend fun setCardNumbersPendingSync(pending: Boolean) {
+        dataStore.edit { it[PENDING_CARD_NUMBERS_SYNC] = pending }
     }
 
     suspend fun saveReminderDay(day: Int?) {
@@ -102,6 +119,24 @@ class SettingsRepository(context: Context) {
 
     suspend fun setDefaultPaymentAmountPendingSync(pending: Boolean) {
         dataStore.edit { it[PENDING_DEFAULT_PAYMENT_AMOUNT_SYNC] = pending }
+    }
+
+    val defaultCommitmentHistoryFlow: Flow<Map<Int, Double>> = dataStore.data.map {
+        decodeCommitmentHistory(it[DEFAULT_COMMITMENT_HISTORY] ?: "")
+    }
+
+    suspend fun getDefaultCommitmentHistory(): Map<Int, Double> =
+        decodeCommitmentHistory(dataStore.data.first()[DEFAULT_COMMITMENT_HISTORY] ?: "")
+
+    suspend fun saveDefaultCommitmentHistory(history: Map<Int, Double>) {
+        dataStore.edit { it[DEFAULT_COMMITMENT_HISTORY] = encodeCommitmentHistory(history) }
+    }
+
+    suspend fun isCommitmentHistoryPendingSync(): Boolean =
+        dataStore.data.first()[PENDING_COMMITMENT_HISTORY_SYNC] ?: false
+
+    suspend fun setCommitmentHistoryPendingSync(pending: Boolean) {
+        dataStore.edit { it[PENDING_COMMITMENT_HISTORY_SYNC] = pending }
     }
 
     suspend fun saveSelectedFont(fontName: String) {

@@ -15,7 +15,9 @@ import com.oqba26.monthlypaymentapp.data.remote.PocketBaseHttpException
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.JwtUtils
 import com.oqba26.monthlypaymentapp.utils.SecurityHashUtils
+import com.oqba26.monthlypaymentapp.utils.decodeCommitmentHistory
 import com.oqba26.monthlypaymentapp.utils.decodeCycleOverrides
+import com.oqba26.monthlypaymentapp.utils.encodeCommitmentHistory
 import com.oqba26.monthlypaymentapp.utils.encodeCycleOverrides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Collections
 import java.util.UUID
@@ -44,6 +48,9 @@ class NetworkRepository(
     companion object {
         const val APP_SETTING_SALARY_CYCLE_OVERRIDES = "salary_cycle_overrides"
         const val APP_SETTING_DEFAULT_PAYMENT_AMOUNT = "default_payment_amount"
+        const val APP_SETTING_COMMITMENT_HISTORY = "default_commitment_history"
+        const val APP_SETTING_CARD_NUMBERS = "card_numbers"
+        const val APP_SETTING_REVOKED_DEVICES = "revoked_devices"
         const val APP_SETTING_MASTER_KEY_HASH = "master_key_hash"
     }
 
@@ -61,8 +68,10 @@ class NetworkRepository(
     private val _personsFlow = MutableStateFlow<List<Person>>(emptyList())
     private val _paymentsFlow = MutableStateFlow<List<PaymentRecord>>(emptyList())
     private val _devicesFlow = MutableStateFlow<List<DeviceRecord>>(emptyList())
+    private val _revokedDeviceIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val _masterKeyHash = MutableStateFlow<String?>(null)
     fun getDevicesFlow(): Flow<List<DeviceRecord>> = _devicesFlow.asStateFlow()
+    fun getRevokedDeviceIdsFlow(): Flow<Set<String>> = _revokedDeviceIdsFlow.asStateFlow()
 
     @Volatile
     private var isObservingRealtime = false
@@ -222,6 +231,7 @@ class NetworkRepository(
         _personsFlow.value = emptyList()
         _paymentsFlow.value = emptyList()
         _devicesFlow.value = emptyList()
+        _revokedDeviceIdsFlow.value = emptySet()
         _masterKeyHash.value = null
     }
 
@@ -279,9 +289,13 @@ class NetworkRepository(
 
         return executeAuthenticated("deletePerson", false) {
             val safeId = PocketBaseClient.escapeFilterValue(personId)
-            pocketBase.deleteRecordByFilter("payments", "personId='$safeId'")
-            pocketBase.deleteRecordByFilter("persons", "id='$safeId'")
-            true
+            val paymentsDeleted = pocketBase.deleteRecordByFilter("payments", "personId='$safeId'")
+            if (!paymentsDeleted) {
+                Log.w("PocketBase", "deletePerson aborted: failed to delete all payments for $personId")
+                return@executeAuthenticated false
+            }
+            val personDeleted = pocketBase.deleteRecordByFilter("persons", "id='$safeId'")
+            personDeleted
         }
     }
 
@@ -373,13 +387,23 @@ class NetworkRepository(
         }
     }
 
-    private suspend fun executeRefreshLocked(): Boolean {
+    private suspend fun executeRefreshLocked(verifiedAuth: Boolean = false): Boolean {
         val rawPersons = pocketBase.getAllRecords<Person>("persons")
         val rawPayments = pocketBase.getAllRecords<PaymentRecord>("payments", sort = "-timestamp")
 
         // حذف رکوردهایی که سرور دیگر آن‌ها را برنمی‌گرداند از لیست حذفیات موقت
         deletedPersonIds.removeAll { id -> rawPersons.none { it.id == id } }
         deletedPaymentIds.removeAll { id -> rawPayments.none { it.id == id } }
+
+        // محافظت در برابر پاسخ خالی اشتباهی (مثل توکن قدیمی کالکشن users که HTTP 200 با لیست خالی برمی‌گرداند):
+        // قبل از اینکه لیست خالی به‌عنوان «حذف همه‌ی اطلاعات» به دیتابیس محلی برود، نشست pay_users را اجباراً بررسی می‌کنیم.
+        if (rawPersons.isEmpty() && !verifiedAuth) {
+            Log.w("PocketBase", "سرور لیست اشخاص خالی برگرداند؛ بررسی اجباری اعتبار توکن pay_users")
+            if (!ensureValidAuthToken(forceRefresh = true)) {
+                return false
+            }
+            return executeRefreshLocked(verifiedAuth = true)
+        }
 
         val persons = rawPersons.filterNot { it.id in deletedPersonIds }
         val payments = rawPayments.filterNot { it.id in deletedPaymentIds || it.personId in deletedPersonIds }
@@ -420,6 +444,49 @@ class NetworkRepository(
 
         val settingsRepo = settingsRepository ?: return
         syncMasterKeyFromAppSettings(records, settingsRepo)
+
+        if (records != null) {
+            val revokedRecord = records.find { it.key == APP_SETTING_REVOKED_DEVICES }
+            val revokedSet = revokedRecord?.value?.let(::decodeStringSetJson) ?: emptySet()
+            _revokedDeviceIdsFlow.value = revokedSet
+        }
+
+        if (settingsRepo.isCardNumbersPendingSync()) {
+            val localCards = settingsRepo.getCardNumbers()
+            if (saveCardNumbers(localCards)) {
+                settingsRepo.setCardNumbersPendingSync(false)
+            }
+        } else {
+            val cardRecord = records?.find { it.key == APP_SETTING_CARD_NUMBERS }
+            if (cardRecord != null) {
+                val remoteCards = if (cardRecord.value.isBlank()) {
+                    emptyList()
+                } else {
+                    cardRecord.value.split("|").map { it.trim() }.filter { it.isNotBlank() }
+                }
+                settingsRepo.saveCardNumbers(remoteCards)
+            } else if (records != null) {
+                val localCards = settingsRepo.getCardNumbers()
+                if (localCards.isNotEmpty() && saveCardNumbers(localCards)) {
+                    settingsRepo.setCardNumbersPendingSync(false)
+                }
+            }
+        }
+
+        if (settingsRepo.isCommitmentHistoryPendingSync()) {
+            val localHistory = settingsRepo.getDefaultCommitmentHistory()
+            if (localHistory.isNotEmpty() && saveDefaultCommitmentHistory(localHistory)) {
+                settingsRepo.setCommitmentHistoryPendingSync(false)
+            }
+        } else {
+            val historyRecord = records?.find { it.key == APP_SETTING_COMMITMENT_HISTORY }
+            if (historyRecord != null) {
+                val decoded = decodeCommitmentHistory(historyRecord.value)
+                if (decoded.isNotEmpty()) {
+                    settingsRepo.saveDefaultCommitmentHistory(decoded)
+                }
+            }
+        }
 
         if (settingsRepo.isDefaultPaymentAmountPendingSync()) {
             val localAmount = settingsRepo.getSavedDefaultPaymentAmount()
@@ -550,6 +617,87 @@ class NetworkRepository(
                 body = payload
             )
             true
+        }
+    }
+
+    suspend fun saveDefaultCommitmentHistory(history: Map<Int, Double>): Boolean {
+        if (history.isEmpty()) return false
+        return executeAuthenticated("saveDefaultCommitmentHistory", false) {
+            val encoded = encodeCommitmentHistory(history)
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_COMMITMENT_HISTORY,
+                value = encoded,
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_COMMITMENT_HISTORY'",
+                body = payload
+            )
+            true
+        }
+    }
+
+    suspend fun saveCardNumbers(cards: List<String>): Boolean {
+        return executeAuthenticated("saveCardNumbers", false) {
+            val encoded = cards.map { it.trim() }.filter { it.isNotBlank() }.joinToString("|")
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_CARD_NUMBERS,
+                value = encoded,
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_CARD_NUMBERS'",
+                body = payload
+            )
+            true
+        }
+    }
+
+    suspend fun saveRevokedDeviceIds(revokedIds: Set<String>): Boolean {
+        return executeAuthenticated("saveRevokedDeviceIds", false) {
+            val encoded = Json.encodeToString(revokedIds.sorted())
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_REVOKED_DEVICES,
+                value = encoded,
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_REVOKED_DEVICES'",
+                body = payload
+            )
+            _revokedDeviceIdsFlow.value = revokedIds
+            true
+        }
+    }
+
+    suspend fun fetchRevokedDeviceIdsFromServer(): Set<String>? {
+        return executeAuthenticated<Set<String>?>(
+            tag = "fetchRevokedDeviceIdsFromServer",
+            fallback = null,
+        ) {
+            val record = pocketBase.getRecords<AppSettingRecord>(
+                collectionName = "app_settings",
+                perPage = 1,
+                filter = "key='$APP_SETTING_REVOKED_DEVICES'"
+            ).firstOrNull()
+            val set = record?.value?.let(::decodeStringSetJson) ?: emptySet()
+            _revokedDeviceIdsFlow.value = set
+            set
+        }
+    }
+
+    private fun decodeStringSetJson(raw: String): Set<String> {
+        if (raw.isBlank()) return emptySet()
+        return try {
+            Json.decodeFromString<List<String>>(raw)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+        } catch (_: Exception) {
+            emptySet()
         }
     }
 

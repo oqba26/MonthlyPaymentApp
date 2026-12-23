@@ -48,6 +48,17 @@ class AuthViewModel @Inject constructor(
     fun login(request: AuthRequest) = viewModelScope.launch {
         val response = networkRepository.login(request)
         if ((response != null) && response.token.isNotBlank()) {
+            networkRepository.setAuthToken(response.token)
+            val isMaster = settingsRepository.isMasterDeviceFlow.first()
+            val deviceId = getDeviceHardwareId(context)
+            if (!isMaster) {
+                val revokedIds = networkRepository.fetchRevokedDeviceIdsFromServer()
+                if (revokedIds != null && deviceId in revokedIds) {
+                    networkRepository.clearSessionData()
+                    _toastMessage.emit("دسترسی این دستگاه توسط مدیر مسدود شده است.")
+                    return@launch
+                }
+            }
             settingsRepository.saveAuthData(response.token, response.userId)
             _toastMessage.emit("ورود موفقیت‌آمیز بود")
             networkRepository.refresh()

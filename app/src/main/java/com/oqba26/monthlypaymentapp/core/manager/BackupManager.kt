@@ -107,11 +107,19 @@ class BackupManager @Inject constructor(
      * قبل از بازگردانی، خودش یک snapshot از وضعیت فعلی می‌گیرد — تا اگر کاربر اشتباهی
      * نسخه‌ی غلط را انتخاب کرد، راه برگشت داشته باشد.
      */
-    suspend fun restoreSnapshot(file: File): Boolean = withContext(Dispatchers.IO) {
+    suspend fun restoreSnapshot(
+        file: File,
+        extraServerPersonIds: Set<String> = emptySet(),
+        extraServerPaymentIds: Set<String> = emptySet(),
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val data = json.decodeFromString<BackupData>(file.readText())
             createSnapshot(REASON_BEFORE_RESTORE)
-            localPersonRepository.restoreBackup(data)
+            localPersonRepository.restoreBackup(
+                backupData = data,
+                extraServerPersonIds = extraServerPersonIds,
+                extraServerPaymentIds = extraServerPaymentIds,
+            )
             true
         } catch (e: Exception) {
             Log.e(TAG, "بازگردانی snapshot ناموفق بود: ${file.name}", e)
