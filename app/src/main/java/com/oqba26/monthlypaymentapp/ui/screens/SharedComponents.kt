@@ -1138,7 +1138,21 @@ fun BulkPaymentDialog(
                                 enteredTotalToman = totalAmount,
                                 scanState = receiptScanState,
                                 onScanStateChange = { receiptScanState = it },
-                                onScanFile = onScanReceipt
+                                onScanFile = onScanReceipt,
+                                onApplyReceiptAmount = { receiptToman ->
+                                    if (hasCommitment && selectedCount > 0) {
+                                        if (receiptToman >= expectedSelectedTotal) {
+                                            adjustmentMode = PaymentAdjustmentMode.SURPLUS
+                                            val diff = receiptToman - expectedSelectedTotal
+                                            adjustmentText = if (diff > 0.5) diff.toLong().toString() else ""
+                                        } else {
+                                            adjustmentMode = PaymentAdjustmentMode.DEFICIT
+                                            adjustmentText = (expectedSelectedTotal - receiptToman).toLong().toString()
+                                        }
+                                    } else if (selectedCount > 0) {
+                                        amountText = (receiptToman / selectedCount).toLong().toString()
+                                    }
+                                }
                             )
                         }
                     }
