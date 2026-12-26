@@ -1,7 +1,7 @@
 {
   "versionCode": 32,
   "versionName": "1.3.8",
-  "url": "https://git.mizbanplatform.ir/oqba26/MonthlyPaymentApp/releases/download/v1.3.8/MonthlyPaymentApp-v1.3.8.apk",
+  "url": "https://github.com/oqba26/MonthlyPaymentApp/releases/download/v1.3.8/MonthlyPaymentApp-v1.3.8.apk",
   "releaseNotes": "• افزودن دکمه «اعمال مبلغ رسید» به دیالوگ پرداخت دسته‌جمعی جهت ثبت خودکار مازاد یا کسری کل بر اساس مبلغ اسکن‌شده رسید کارتخوان\n• هم‌تراز شدن کامل رفتار اسکن رسید بین پرداخت تکی، ویرایش پرداخت و پرداخت دسته‌جمعی",
   "isForceUpdate": false,
   "adminOnly": false
