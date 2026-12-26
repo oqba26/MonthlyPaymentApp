@@ -138,7 +138,8 @@ fun PaidListScreen(
                 commitmentAmount = if (isMosque) 0.0 else commitment,
                 periodRemainingAmounts = person.unpaidPeriodRemainingAmounts,
                 periodCommitmentAmounts = person.unpaidPeriodCommitmentAmounts,
-                onConfirm = { periodAmounts: Map<Int, Double>, paymentMethod: String ->
+                onScanReceipt = { file -> viewModel.scanReceipt(file) },
+                onConfirm = { periodAmounts: Map<Int, Double>, paymentMethod: String, receiptAttachment ->
                     viewModel.onEvent(
                         PersonScreenEvent.AddBulkPayments(
                             personId = person.id,
@@ -146,7 +147,8 @@ fun PaidListScreen(
                             year = 0,
                             amount = commitment,
                             paymentMethod = paymentMethod,
-                            periodAmounts = periodAmounts
+                            periodAmounts = periodAmounts,
+                            receiptAttachment = receiptAttachment
                         )
                     )
                     personForBulkPayment.value = null

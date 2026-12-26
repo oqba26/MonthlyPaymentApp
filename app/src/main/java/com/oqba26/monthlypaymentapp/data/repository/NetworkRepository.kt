@@ -347,11 +347,49 @@ class NetworkRepository(
 
     // --- Payment Operations ---
     suspend fun addPayment(paymentRecord: PaymentRecord): Boolean {
-        return executeAuthenticated("addPayment", false) {
-            val safeId = PocketBaseClient.escapeFilterValue(paymentRecord.id)
-            pocketBase.upsertRecord("payments", "id='$safeId'", paymentRecord)
-            true
+        return upsertPaymentReturningRecord(paymentRecord) != null
+    }
+
+    suspend fun upsertPaymentReturningRecord(paymentRecord: PaymentRecord): PaymentRecord? {
+        return executeAuthenticated<PaymentRecord?>("upsertPayment", null) {
+            val localFile = paymentRecord.localReceiptImagePath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { java.io.File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+            pocketBase.upsertPayment(paymentRecord, receiptImageFile = localFile)
         }
+    }
+
+    suspend fun scanReceipt(imageFile: java.io.File): Result<com.oqba26.monthlypaymentapp.data.model.ReceiptOcrResponse> {
+        if (!ensureValidAuthToken()) {
+            return Result.failure(IllegalStateException("نشست کاربری فعال نیست؛ لطفاً دوباره وارد شوید"))
+        }
+        val firstAttempt = com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.scanReceipt(
+            imageFile = imageFile,
+            authToken = pocketBase.authToken
+        )
+        val err = firstAttempt.exceptionOrNull()
+        if (err is PocketBaseHttpException && err.isAuthError && ensureValidAuthToken(forceRefresh = true)) {
+            return com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.scanReceipt(
+                imageFile = imageFile,
+                authToken = pocketBase.authToken
+            )
+        }
+        return firstAttempt
+    }
+
+    suspend fun downloadReceiptImage(
+        paymentId: String,
+        serverFileName: String,
+        targetFile: java.io.File,
+    ): Result<java.io.File> {
+        ensureValidAuthToken()
+        return com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.downloadReceiptImage(
+            paymentId = paymentId,
+            serverFileName = serverFileName,
+            targetFile = targetFile,
+            authToken = pocketBase.authToken
+        )
     }
 
     suspend fun deletePayment(paymentId: String): Boolean {

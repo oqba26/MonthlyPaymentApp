@@ -68,8 +68,13 @@ jobs:
             echo "sdk.dir=$SDK_DIR" > local.properties
           fi
 
-          # 3. Build Release APK
-          ./gradlew assembleRelease --no-daemon -x lint -x test
+          # 3. Build Release APK (cap JVM memory on low-RAM Gitea runner only)
+          if [ -d "/opt/android-sdk-linux" ]; then
+            export GRADLE_OPTS="-Xmx1792m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            ./gradlew assembleRelease --no-daemon --max-workers=1 -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs="-Xmx1792m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC -Dfile.encoding=UTF-8" -Pkotlin.compiler.execution.strategy=in-process -x lint -x test
+          else
+            ./gradlew assembleRelease --no-daemon -x lint -x test
+          fi
 
       - name: Rename APK
         run: |
@@ -77,6 +82,7 @@ jobs:
 
       - name: Upload APK Artifact (GitHub)
         if: contains(github.server_url, 'github.com')
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: MonthlyPaymentApp-${{ github.ref_name }}

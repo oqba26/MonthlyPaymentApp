@@ -22,8 +22,15 @@ interface PaymentDao {
     @Query("SELECT * FROM payments WHERE id = :paymentId LIMIT 1")
     suspend fun getPaymentById(paymentId: String): PaymentRecord?
 
+    @Query("SELECT * FROM payments WHERE receiptRrn = :rrn")
+    suspend fun getPaymentsByReceiptRrn(rrn: String): List<PaymentRecord>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllPaymentRecords(payments: List<PaymentRecord>)
+
+    /** ذخیره نام فایل رسید آپلودشده در سرور پس از سینک موفق. */
+    @Query("UPDATE payments SET receiptImage = :serverFileName WHERE id = :paymentId")
+    suspend fun updateReceiptImage(paymentId: String, serverFileName: String)
 
     /** پاک‌کردن پرچم نیاز به سینک پس از ارسال موفق به سرور. */
     @Query("UPDATE payments SET needsSync = 0 WHERE id = :paymentId")

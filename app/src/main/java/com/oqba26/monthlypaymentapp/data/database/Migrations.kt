@@ -55,5 +55,24 @@ val MIGRATION_19_20 = object : Migration(19, 20) {
     }
 }
 
+/**
+ * ۲۰ → ۲۱: افزودن فیلدهای اختیاری رسید کارتخوان (مرجع، پیگیری، تاریخ/ساعت، کارت ماسک‌شده،
+ * مبلغ ریالی، پایانه، وضعیت تأیید، نام فایل تصویر رسید در سرور و مسیر محلی موقت/کش).
+ * تمام رکوردهای قبلی بدون تغییر باقی می‌مانند.
+ */
+val MIGRATION_20_21 = object : Migration(20, 21) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptRrn TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptTrace TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptDateTime TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptCard TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptAmountRial REAL")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptTerminalId TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptVerified INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE payments ADD COLUMN receiptImage TEXT")
+        db.execSQL("ALTER TABLE payments ADD COLUMN localReceiptImagePath TEXT")
+    }
+}
+
 /** همه‌ی مهاجرت‌های شناخته‌شده — به `Room.databaseBuilder(...).addMigrations(*ALL_MIGRATIONS)` داده می‌شود. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)

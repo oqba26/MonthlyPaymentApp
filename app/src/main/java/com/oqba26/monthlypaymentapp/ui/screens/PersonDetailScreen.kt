@@ -173,8 +173,10 @@ fun PersonDetailScreen(
         EditPaymentDialog(
             paymentRecord = payment,
             commitmentAmount = commitmentForThisRecord,
-            onConfirm = { amount, desc, paymentMethod ->
-                viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc, paymentMethod))
+            onScanReceipt = { file -> viewModel.scanReceipt(file, excludePaymentId = payment.id) },
+            onDownloadReceiptImage = { id, fileName, target -> viewModel.downloadReceiptImage(id, fileName, target) },
+            onConfirm = { amount, desc, paymentMethod, receiptAttachment ->
+                viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc, paymentMethod, receiptAttachment))
                 editingPayment = null
             },
             onDelete = {
@@ -214,7 +216,8 @@ fun PersonDetailScreen(
             defaultAmount = targetAmount,
             commitmentAmount = targetCommitment,
             initialDescription = initialDesc,
-            onConfirm = { amount, description, paymentMethod ->
+            onScanReceipt = { file -> viewModel.scanReceipt(file) },
+            onConfirm = { amount, description, paymentMethod, receiptAttachment ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddPaymentForMonth(
                         personId = personId,
@@ -222,7 +225,8 @@ fun PersonDetailScreen(
                         year = detailState.selectedYear,
                         amount = amount,
                         description = description,
-                        paymentMethod = paymentMethod
+                        paymentMethod = paymentMethod,
+                        receiptAttachment = receiptAttachment
                     )
                 )
                 addingPaymentMonth = null

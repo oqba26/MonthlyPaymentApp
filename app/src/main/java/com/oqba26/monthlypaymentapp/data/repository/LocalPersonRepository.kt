@@ -37,6 +37,13 @@ class LocalPersonRepository(
         paymentDao.getPaymentsForPersonFlow(personId)
 
     suspend fun getPaymentById(paymentId: String): PaymentRecord? = paymentDao.getPaymentById(paymentId)
+    suspend fun getPaymentsByReceiptRrn(rrn: String): List<PaymentRecord> =
+        if (rrn.isBlank()) emptyList() else paymentDao.getPaymentsByReceiptRrn(rrn)
+    suspend fun updatePaymentReceiptImage(paymentId: String, serverFileName: String) {
+        if (serverFileName.isNotBlank()) {
+            paymentDao.updateReceiptImage(paymentId, serverFileName)
+        }
+    }
     suspend fun getPersonById(personId: String): Person? = personDao.getPersonById(personId)
 
     /**

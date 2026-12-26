@@ -270,7 +270,16 @@ class SyncManager @Inject constructor(
             } else {
                 // upsert است، پس ویرایش پرداخت هم درست کار می‌کند؛ قبلاً insert بود و
                 // روی رکورد موجود شکست می‌خورد.
-                networkRepository.addPayment(payment)
+                val saved = networkRepository.upsertPaymentReturningRecord(payment)
+                if (saved != null) {
+                    val uploadedName = saved.receiptImage
+                    if (!uploadedName.isNullOrBlank() && uploadedName != payment.receiptImage) {
+                        localRepository.updatePaymentReceiptImage(payment.id, uploadedName)
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         }
     }

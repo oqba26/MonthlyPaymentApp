@@ -58,7 +58,15 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
+import com.oqba26.monthlypaymentapp.data.model.ReceiptAttachment
+import com.oqba26.monthlypaymentapp.data.model.ReceiptOcrResponse
 import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
+import com.oqba26.monthlypaymentapp.ui.components.ReceiptDetailsBannerForExistingPayment
+import com.oqba26.monthlypaymentapp.ui.components.ReceiptScanUiState
+import com.oqba26.monthlypaymentapp.ui.components.ReceiptScannerSection
+import com.oqba26.monthlypaymentapp.ui.components.evaluateReceiptValidation
+import com.oqba26.monthlypaymentapp.ui.components.toAttachment
+import java.io.File
 import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
@@ -323,7 +331,9 @@ fun PaymentMethodSelector(
 fun EditPaymentDialog(
     paymentRecord: PaymentRecord,
     commitmentAmount: Double = 0.0,
-    onConfirm: (amount: Double, description: String, paymentMethod: String) -> Unit,
+    onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
+    onDownloadReceiptImage: (suspend (paymentId: String, serverFileName: String, target: File) -> Result<File>)? = null,
+    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
     onDelete: () -> Unit,
     onShare: (PaymentRecord) -> Unit,
     onDismiss: () -> Unit
@@ -348,6 +358,7 @@ fun EditPaymentDialog(
     var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(paymentRecord.description ?: "") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.fromCode(paymentRecord.paymentMethod)) }
+    var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -357,6 +368,13 @@ fun EditPaymentDialog(
         baseAmount + adjustmentAmount
     } else {
         (baseAmount - adjustmentAmount).coerceAtLeast(0.0)
+    }
+    val receiptValidation = remember(receiptScanState, totalAmount, selectedMethod) {
+        if (selectedMethod == PaymentMethod.POS) {
+            evaluateReceiptValidation(receiptScanState, totalAmount)
+        } else {
+            evaluateReceiptValidation(ReceiptScanUiState(), totalAmount)
+        }
     }
 
     Dialog(
@@ -468,6 +486,36 @@ fun EditPaymentDialog(
                             onMethodSelected = { selectedMethod = it }
                         )
 
+                        if (onDownloadReceiptImage != null) {
+                            ReceiptDetailsBannerForExistingPayment(
+                                payment = paymentRecord,
+                                onDownloadServerImage = onDownloadReceiptImage
+                            )
+                        }
+
+                        if (selectedMethod == PaymentMethod.POS && onScanReceipt != null) {
+                            ReceiptScannerSection(
+                                enteredTotalToman = totalAmount,
+                                scanState = receiptScanState,
+                                onScanStateChange = { receiptScanState = it },
+                                onScanFile = onScanReceipt,
+                                onApplyReceiptAmount = { receiptToman ->
+                                    if (hasCommitment) {
+                                        if (receiptToman >= baseAmount) {
+                                            adjustmentMode = PaymentAdjustmentMode.SURPLUS
+                                            val diff = receiptToman - baseAmount
+                                            adjustmentText = if (diff > 0.5) diff.toLong().toString() else ""
+                                        } else {
+                                            adjustmentMode = PaymentAdjustmentMode.DEFICIT
+                                            adjustmentText = (baseAmount - receiptToman).toLong().toString()
+                                        }
+                                    } else {
+                                        amountText = receiptToman.toLong().toString()
+                                    }
+                                }
+                            )
+                        }
+
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
@@ -518,14 +566,17 @@ fun EditPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                if (!isSubmitting && totalAmount > 0.0) {
+                                if (!isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError) {
                                     isSubmitting = true
                                     val amount = totalAmount
                                     val finalDesc = buildDescriptionWithSurplus(description, amount, commitmentAmount)
-                                    onConfirm(amount, finalDesc, selectedMethod.code)
+                                    val attachment = if (selectedMethod == PaymentMethod.POS) {
+                                        receiptScanState.toAttachment(receiptValidation)
+                                    } else null
+                                    onConfirm(amount, finalDesc, selectedMethod.code, attachment)
                                 }
                             },
-                            enabled = !isSubmitting && totalAmount > 0.0,
+                            enabled = !isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError && !receiptScanState.isScanning,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("ذخیره")
@@ -625,7 +676,8 @@ fun AddPaymentDialog(
     defaultAmount: Double,
     commitmentAmount: Double = defaultAmount,
     initialDescription: String = "",
-    onConfirm: (amount: Double, description: String, paymentMethod: String) -> Unit,
+    onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
+    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
@@ -649,6 +701,7 @@ fun AddPaymentDialog(
     var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(initialDescription) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
+    var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -658,6 +711,13 @@ fun AddPaymentDialog(
         baseAmount + adjustmentAmount
     } else {
         (baseAmount - adjustmentAmount).coerceAtLeast(0.0)
+    }
+    val receiptValidation = remember(receiptScanState, totalAmount, selectedMethod) {
+        if (selectedMethod == PaymentMethod.POS) {
+            evaluateReceiptValidation(receiptScanState, totalAmount)
+        } else {
+            evaluateReceiptValidation(ReceiptScanUiState(), totalAmount)
+        }
     }
     val title =
         if (onDelete != null) "ویرایش پرداخت برای $personName" else "ثبت پرداخت برای $personName"
@@ -772,6 +832,29 @@ fun AddPaymentDialog(
                             onMethodSelected = { selectedMethod = it }
                         )
 
+                        if (selectedMethod == PaymentMethod.POS && onScanReceipt != null) {
+                            ReceiptScannerSection(
+                                enteredTotalToman = totalAmount,
+                                scanState = receiptScanState,
+                                onScanStateChange = { receiptScanState = it },
+                                onScanFile = onScanReceipt,
+                                onApplyReceiptAmount = { receiptToman ->
+                                    if (hasCommitment) {
+                                        if (receiptToman >= baseAmount) {
+                                            adjustmentMode = PaymentAdjustmentMode.SURPLUS
+                                            val diff = receiptToman - baseAmount
+                                            adjustmentText = if (diff > 0.5) diff.toLong().toString() else ""
+                                        } else {
+                                            adjustmentMode = PaymentAdjustmentMode.DEFICIT
+                                            adjustmentText = (baseAmount - receiptToman).toLong().toString()
+                                        }
+                                    } else {
+                                        rawAmount = receiptToman.toLong().toString()
+                                    }
+                                }
+                            )
+                        }
+
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
@@ -789,14 +872,17 @@ fun AddPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                if (!isSubmitting && totalAmount > 0.0) {
+                                if (!isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError) {
                                     isSubmitting = true
                                     val amountAsDouble = totalAmount
                                     val finalDesc = buildDescriptionWithSurplus(description, amountAsDouble, commitmentAmount)
-                                    onConfirm(amountAsDouble, finalDesc, selectedMethod.code)
+                                    val attachment = if (selectedMethod == PaymentMethod.POS) {
+                                        receiptScanState.toAttachment(receiptValidation)
+                                    } else null
+                                    onConfirm(amountAsDouble, finalDesc, selectedMethod.code, attachment)
                                 }
                             },
-                            enabled = !isSubmitting && totalAmount > 0.0
+                            enabled = !isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError && !receiptScanState.isScanning
                         ) {
                             val label = if (onDelete != null) "ویرایش" else "ثبت"
                             Text(label)
@@ -848,7 +934,8 @@ fun BulkPaymentDialog(
     commitmentAmount: Double = defaultAmount,
     periodRemainingAmounts: Map<Int, Double> = emptyMap(),
     periodCommitmentAmounts: Map<Int, Double> = emptyMap(),
-    onConfirm: (periodAmounts: Map<Int, Double>, paymentMethod: String) -> Unit,
+    onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
+    onConfirm: (periodAmounts: Map<Int, Double>, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val hasCommitment = commitmentAmount > 0.0
@@ -857,6 +944,7 @@ fun BulkPaymentDialog(
     var adjustmentMode by remember { mutableStateOf(PaymentAdjustmentMode.SURPLUS) }
     var adjustmentText by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
+    var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
     var isSubmitting by remember { mutableStateOf(false) }
 
     val baseAmountPerMonth = amountText.toDoubleOrNull() ?: 0.0
@@ -878,6 +966,13 @@ fun BulkPaymentDialog(
     val totalAmount = allocatedAmounts.values.sum()
     val totalSurplus = if (hasCommitment) (totalAmount - expectedSelectedTotal).coerceAtLeast(0.0) else 0.0
     val totalDeficit = if (hasCommitment) (expectedSelectedTotal - totalAmount).coerceAtLeast(0.0) else 0.0
+    val receiptValidation = remember(receiptScanState, totalAmount, selectedMethod) {
+        if (selectedMethod == PaymentMethod.POS) {
+            evaluateReceiptValidation(receiptScanState, totalAmount)
+        } else {
+            evaluateReceiptValidation(ReceiptScanUiState(), totalAmount)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1037,6 +1132,15 @@ fun BulkPaymentDialog(
                             selectedMethod = selectedMethod,
                             onMethodSelected = { selectedMethod = it }
                         )
+
+                        if (selectedMethod == PaymentMethod.POS && onScanReceipt != null) {
+                            ReceiptScannerSection(
+                                enteredTotalToman = totalAmount,
+                                scanState = receiptScanState,
+                                onScanStateChange = { receiptScanState = it },
+                                onScanFile = onScanReceipt
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1048,12 +1152,15 @@ fun BulkPaymentDialog(
                     ) {
                         Button(
                             onClick = {
-                                if (!isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0) {
+                                if (!isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0 && !receiptValidation.hasBlockingError) {
                                     isSubmitting = true
-                                    onConfirm(allocatedAmounts, selectedMethod.code)
+                                    val attachment = if (selectedMethod == PaymentMethod.POS) {
+                                        receiptScanState.toAttachment(receiptValidation)
+                                    } else null
+                                    onConfirm(allocatedAmounts, selectedMethod.code, attachment)
                                 }
                             },
-                            enabled = !isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0
+                            enabled = !isSubmitting && selectedPeriods.isNotEmpty() && totalAmount > 0.0 && !receiptValidation.hasBlockingError && !receiptScanState.isScanning
                         ) {
                             Text("ثبت پرداخت‌ها")
                         }

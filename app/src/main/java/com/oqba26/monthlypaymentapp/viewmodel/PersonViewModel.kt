@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.oqba26.monthlypaymentapp.core.manager.BackupManager
@@ -8,6 +9,8 @@ import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinato
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
+import com.oqba26.monthlypaymentapp.data.model.ReceiptAttachment
+import com.oqba26.monthlypaymentapp.data.model.ReceiptOcrResponse
 import com.oqba26.monthlypaymentapp.data.provider.BankProviderStatus
 import com.oqba26.monthlypaymentapp.data.provider.CycleReportCalculator
 import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
@@ -24,6 +27,7 @@ import com.oqba26.monthlypaymentapp.ui.screens.buildDescriptionWithSurplus
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.OFFICIAL_START_MONTH
 import com.oqba26.monthlypaymentapp.utils.OFFICIAL_START_YEAR
+import com.oqba26.monthlypaymentapp.utils.ReceiptImageHelper
 import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
 import com.oqba26.monthlypaymentapp.utils.getCurrentCollectionCycle
@@ -39,6 +43,8 @@ import com.oqba26.monthlypaymentapp.utils.matchesPersianSearch
 import com.oqba26.monthlypaymentapp.utils.normalizeEpochMillis
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -62,6 +68,7 @@ import javax.inject.Inject
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PersonViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val networkRepository: NetworkRepository,
     private val localPersonRepository: LocalPersonRepository,
     private val settingsRepository: SettingsRepository,
@@ -691,7 +698,8 @@ class PersonViewModel @Inject constructor(
                         year = targetYear,
                         amount = event.amount,
                         description = event.description,
-                        paymentMethod = event.paymentMethod
+                        paymentMethod = event.paymentMethod,
+                        receiptAttachment = event.receiptAttachment
                     ).copy(category = category)
                     localPersonRepository.insertPaymentLocally(record)
                 }
@@ -766,7 +774,8 @@ class PersonViewModel @Inject constructor(
                         year = event.year,
                         amount = event.amount,
                         description = event.description,
-                        paymentMethod = event.paymentMethod
+                        paymentMethod = event.paymentMethod,
+                        receiptAttachment = event.receiptAttachment
                     ).copy(category = category)
                     localPersonRepository.insertPaymentLocally(record)
                 }
@@ -777,12 +786,25 @@ class PersonViewModel @Inject constructor(
                         return@launch
                     }
                     val preservedCreatedAt = event.payment.createdAt?.takeIf { it > 0L } ?: event.payment.timestamp
+                    val receiptFields = event.receiptAttachment?.toPaymentFields(event.payment)
+                    val permanentPath = receiptFields?.localImagePath?.let { path ->
+                        ReceiptImageHelper.copyToPermanentReceiptFile(appContext, path, event.payment.id) ?: path
+                    } ?: event.payment.localReceiptImagePath
                     val updatedRecord = event.payment.copy(
                         amount = event.newAmount,
                         description = event.newDescription,
                         paymentMethod = event.newPaymentMethod,
                         createdAt = preservedCreatedAt,
-                        timestamp = System.currentTimeMillis()
+                        timestamp = System.currentTimeMillis(),
+                        receiptRrn = receiptFields?.receiptRrn ?: event.payment.receiptRrn,
+                        receiptTrace = receiptFields?.receiptTrace ?: event.payment.receiptTrace,
+                        receiptDateTime = receiptFields?.receiptDateTime ?: event.payment.receiptDateTime,
+                        receiptCard = receiptFields?.receiptCard ?: event.payment.receiptCard,
+                        receiptAmountRial = receiptFields?.receiptAmountRial ?: event.payment.receiptAmountRial,
+                        receiptTerminalId = receiptFields?.receiptTerminalId ?: event.payment.receiptTerminalId,
+                        receiptVerified = receiptFields?.receiptVerified ?: event.payment.receiptVerified,
+                        receiptImage = if (event.receiptAttachment?.localImagePath != null) null else event.payment.receiptImage,
+                        localReceiptImagePath = permanentPath
                     )
                     localPersonRepository.insertPaymentLocally(updatedRecord)
                 }
@@ -903,7 +925,8 @@ class PersonViewModel @Inject constructor(
                                 year = year,
                                 amount = monthAmount,
                                 description = description,
-                                paymentMethod = event.paymentMethod
+                                paymentMethod = event.paymentMethod,
+                                receiptAttachment = event.receiptAttachment
                             ).copy(category = category)
                             localPersonRepository.insertPaymentLocally(record)
                         }
@@ -1037,16 +1060,54 @@ class PersonViewModel @Inject constructor(
         )
     }
 
+    suspend fun scanReceipt(
+        imageFile: File,
+        excludePaymentId: String? = null,
+    ): Result<ReceiptOcrResponse> {
+        val result = networkRepository.scanReceipt(imageFile)
+        val resp = result.getOrNull() ?: return result
+        val rrn = resp.receipt?.rrn?.takeIf { it.isNotBlank() && resp.receipt.rrnValid } ?: return result
+        val localMatches = localPersonRepository.getPaymentsByReceiptRrn(rrn)
+            .filter { excludePaymentId == null || it.id != excludePaymentId }
+        val serverMatches = resp.duplicateRecords
+            .filter { excludePaymentId == null || it.id != excludePaymentId }
+        val hasDuplicate = localMatches.isNotEmpty() || serverMatches.isNotEmpty()
+        return Result.success(
+            resp.copy(
+                isDuplicate = hasDuplicate,
+                duplicateCount = maxOf(serverMatches.size, localMatches.size),
+                warnings = if (localMatches.isNotEmpty() && !resp.isDuplicate) {
+                    listOf("این شماره مرجع قبلاً روی این گوشی ثبت شده است (احتمال ثبت تکراری).") + resp.warnings
+                } else {
+                    resp.warnings
+                }
+            )
+        )
+    }
+
+    suspend fun downloadReceiptImage(
+        paymentId: String,
+        serverFileName: String,
+        targetFile: File,
+    ): Result<File> = networkRepository.downloadReceiptImage(paymentId, serverFileName, targetFile)
+
     private fun createPaymentRecord(
         personId: String,
         month: Int,
         year: Int,
         amount: Double,
         description: String,
-        paymentMethod: String = PaymentMethod.POS.code
+        paymentMethod: String = PaymentMethod.POS.code,
+        receiptAttachment: ReceiptAttachment? = null
     ): PaymentRecord {
         val now = System.currentTimeMillis()
+        val id = java.util.UUID.randomUUID().toString()
+        val receiptFields = receiptAttachment?.toPaymentFields()
+        val permanentPath = receiptFields?.localImagePath?.let { path ->
+            ReceiptImageHelper.copyToPermanentReceiptFile(appContext, path, id) ?: path
+        }
         return PaymentRecord(
+            id = id,
             personId = personId,
             amount = amount,
             shamsiYear = year,
@@ -1054,7 +1115,15 @@ class PersonViewModel @Inject constructor(
             timestamp = now,
             createdAt = now,
             description = description,
-            paymentMethod = paymentMethod
+            paymentMethod = paymentMethod,
+            receiptRrn = receiptFields?.receiptRrn,
+            receiptTrace = receiptFields?.receiptTrace,
+            receiptDateTime = receiptFields?.receiptDateTime,
+            receiptCard = receiptFields?.receiptCard,
+            receiptAmountRial = receiptFields?.receiptAmountRial,
+            receiptTerminalId = receiptFields?.receiptTerminalId,
+            receiptVerified = receiptFields?.receiptVerified ?: false,
+            localReceiptImagePath = permanentPath
         )
     }
 }

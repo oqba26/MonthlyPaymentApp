@@ -87,11 +87,18 @@ object SyncMerger {
         pendingIds: Set<String>
     ): MergePlan<PaymentRecord> {
         val protectedIds = protectedPaymentIds(local, pendingIds)
+        val localById = local.associateBy { it.id }
 
         return MergePlan(
             upserts = server
                 .filterNot { it.id in protectedIds }
-                .map { it.copy(needsSync = false) },
+                .map { remote ->
+                    val existingLocalPath = localById[remote.id]?.localReceiptImagePath
+                    remote.copy(
+                        localReceiptImagePath = existingLocalPath,
+                        needsSync = false
+                    )
+                },
             deleteIds = emptyList() // هرگز رکوردهای محلی را به خاطر غیبت در سرور حذف نمی‌کنیم
         )
     }

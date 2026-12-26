@@ -3,6 +3,7 @@ package com.oqba26.monthlypaymentapp.viewmodel
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
+import com.oqba26.monthlypaymentapp.data.model.ReceiptAttachment
 import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 
 data class PersonUiModel(
@@ -121,7 +122,8 @@ sealed class PersonScreenEvent {
         val personId: String,
         val amount: Double,
         val description: String,
-        val paymentMethod: String = PaymentMethod.POS.code
+        val paymentMethod: String = PaymentMethod.POS.code,
+        val receiptAttachment: ReceiptAttachment? = null
     ) : PersonScreenEvent()
 
     data class SelectPerson(val personId: String) : PersonScreenEvent()
@@ -132,14 +134,16 @@ sealed class PersonScreenEvent {
         val year: Int,
         val amount: Double,
         val description: String,
-        val paymentMethod: String = PaymentMethod.POS.code
+        val paymentMethod: String = PaymentMethod.POS.code,
+        val receiptAttachment: ReceiptAttachment? = null
     ) : PersonScreenEvent()
 
     data class UpdatePayment(
         val payment: PaymentRecord,
         val newAmount: Double,
         val newDescription: String,
-        val newPaymentMethod: String = payment.paymentMethod
+        val newPaymentMethod: String = payment.paymentMethod,
+        val receiptAttachment: ReceiptAttachment? = null
     ) : PersonScreenEvent()
 
     data class DeletePayment(val payment: PaymentRecord) : PersonScreenEvent()
@@ -151,7 +155,8 @@ sealed class PersonScreenEvent {
         val paymentMethod: String = PaymentMethod.POS.code,
         val surplusAmount: Double = 0.0,
         val monthAmounts: Map<Int, Double> = emptyMap(),
-        val periodAmounts: Map<Int, Double> = emptyMap()
+        val periodAmounts: Map<Int, Double> = emptyMap(),
+        val receiptAttachment: ReceiptAttachment? = null
     ) : PersonScreenEvent()
     data class ExportYearlyReport(val year: Int) : PersonScreenEvent()
 

@@ -33,6 +33,25 @@ data class PaymentRecord(
 
     @SerialName("paymentMethod") val paymentMethod: String = PaymentMethod.POS.code,
 
+    @SerialName("receiptRrn") val receiptRrn: String? = null,
+
+    @SerialName("receiptTrace") val receiptTrace: String? = null,
+
+    @SerialName("receiptDateTime") val receiptDateTime: String? = null,
+
+    @SerialName("receiptCard") val receiptCard: String? = null,
+
+    @SerialName("receiptAmountRial") val receiptAmountRial: Double? = null,
+
+    @SerialName("receiptTerminalId") val receiptTerminalId: String? = null,
+
+    @SerialName("receiptVerified") val receiptVerified: Boolean = false,
+
+    @SerialName("receiptImage") val receiptImage: String? = null,
+
+    @Transient
+    val localReceiptImagePath: String? = null,
+
     @Transient
     val needsSync: Boolean = false
 )

@@ -343,13 +343,15 @@ fun PersonScreen(
             defaultAmount = targetAmount,
             commitmentAmount = if (isMosque) 0.0 else targetAmount,
             initialDescription = effectiveInitialDesc,
-            onConfirm = { amount, description, paymentMethod ->
+            onScanReceipt = { file -> viewModel.scanReceipt(file) },
+            onConfirm = { amount, description, paymentMethod, receiptAttachment ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddQuickPayment(
                         personId = person.id,
                         amount = amount,
                         description = description,
-                        paymentMethod = paymentMethod
+                        paymentMethod = paymentMethod,
+                        receiptAttachment = receiptAttachment
                     )
                 )
                 viewModel.onDismissPaymentDialog()
@@ -427,7 +429,8 @@ fun PersonScreen(
             commitmentAmount = if (isMosque) 0.0 else commitment,
             periodRemainingAmounts = person.unpaidPeriodRemainingAmounts,
             periodCommitmentAmounts = person.unpaidPeriodCommitmentAmounts,
-            onConfirm = { periodAmounts: Map<Int, Double>, paymentMethod: String ->
+            onScanReceipt = { file -> viewModel.scanReceipt(file) },
+            onConfirm = { periodAmounts: Map<Int, Double>, paymentMethod: String, receiptAttachment ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddBulkPayments(
                         personId = person.id,
@@ -435,7 +438,8 @@ fun PersonScreen(
                         year = 0,
                         amount = commitment,
                         paymentMethod = paymentMethod,
-                        periodAmounts = periodAmounts
+                        periodAmounts = periodAmounts,
+                        receiptAttachment = receiptAttachment
                     )
                 )
                 personForBulkPayment = null
