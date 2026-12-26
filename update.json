@@ -1,7 +1,7 @@
 {
   "versionCode": 31,
   "versionName": "1.3.7",
-  "url": "https://git.mizbanplatform.ir/oqba26/MonthlyPaymentApp/releases/download/v1.3.7/MonthlyPaymentApp-v1.3.7.apk",
+  "url": "https://github.com/oqba26/MonthlyPaymentApp/releases/download/v1.3.7/MonthlyPaymentApp-v1.3.7.apk",
   "releaseNotes": "• افزودن اسکن هوشمند رسید کارتخوان (POS) با دوربین و گالری و تشخیص خودکار مبلغ، تاریخ/ساعت، شماره مرجع، شماره پایانه و بانک\n• قفل‌های ضدخطا هنگام ثبت پرداخت کارتخوان (مغایرت مبلغ، تراکنش ناموفق و شماره مرجع تکراری) به همراه هشدار چاپ مجدد و عدم تطابق پایانه\n• ذخیره دائمی تصویر فشرده رسید روی سرور PocketBase و گوشی جهت مشاهده مجدد در جزئیات پرداخت‌ها\n• بهبود جهت نمایش اعداد و شماره کارت ماسک‌شده در رابط کاربری فارسی (RTL)\n• مهاجرت خودکار و امن دیتابیس داخلی (۲۰ به ۲۱) بدون حذف اطلاعات قبلی",
   "isForceUpdate": false,
   "adminOnly": false
