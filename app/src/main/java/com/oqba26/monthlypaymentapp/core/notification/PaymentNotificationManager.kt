@@ -66,7 +66,9 @@ class PaymentNotificationManager @Inject constructor(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 notificationManager.deleteNotificationChannel("realtime_sync_channel")
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) {
+            android.util.Log.w("PaymentNotifManager", "خطا در پاک‌سازی کانال/نوتیفیکیشن قدیمی", e)
+        }
     }
 
     fun createNotificationChannels() {
@@ -107,7 +109,8 @@ class PaymentNotificationManager @Inject constructor(
 
         val activeList = try {
             notificationManager.activeNotifications.toList()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("PaymentNotifManager", "خواندن نوتیفیکیشن‌های فعال ناموفق بود", e)
             emptyList()
         }
 
@@ -235,7 +238,8 @@ class PaymentNotificationManager @Inject constructor(
                     sbn.id >= 10_000 &&
                     sbn.notification.group == GROUP_KEY_PAYMENTS
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("PaymentNotifManager", "خواندن نوتیفیکیشن‌های گروهی فعال ناموفق بود", e)
             emptyList()
         }
 

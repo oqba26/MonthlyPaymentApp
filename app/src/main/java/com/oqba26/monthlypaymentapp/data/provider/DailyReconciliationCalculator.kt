@@ -16,7 +16,9 @@ data class DailyPaymentEntry(
     val timestamp: Long,
     val shamsiMonth: Int,
     val shamsiYear: Int,
-    val description: String
+    val description: String,
+    val receiptVerified: Boolean = false,
+    val hasReceiptImage: Boolean = false
 )
 
 enum class BankProviderStatus {
@@ -127,7 +129,9 @@ object DailyReconciliationCalculator {
                     timestamp = time,
                     shamsiMonth = p.shamsiMonth,
                     shamsiYear = p.shamsiYear,
-                    description = p.description.orEmpty()
+                    description = p.description.orEmpty(),
+                    receiptVerified = p.receiptVerified,
+                    hasReceiptImage = !p.receiptImage.isNullOrBlank() || !p.localReceiptImagePath.isNullOrBlank()
                 )
             }
 

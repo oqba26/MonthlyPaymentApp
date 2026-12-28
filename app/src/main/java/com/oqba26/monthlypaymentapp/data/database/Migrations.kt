@@ -74,5 +74,44 @@ val MIGRATION_20_21 = object : Migration(20, 21) {
     }
 }
 
+/**
+ * ۲۱ → ۲۲: افزودن جدول مستقل `expenses` برای ثبت خرج‌کردهای مسجد و شخصی (کارت مشترک).
+ * جدول‌های قبلی دست‌نخورده باقی می‌مانند.
+ */
+val MIGRATION_21_22 = object : Migration(21, 22) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `expenses` (
+                `id` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `amount` REAL NOT NULL,
+                `expenseType` TEXT NOT NULL,
+                `paymentMethod` TEXT NOT NULL,
+                `description` TEXT,
+                `shamsiYear` INTEGER NOT NULL,
+                `shamsiMonth` INTEGER NOT NULL,
+                `timestamp` INTEGER NOT NULL,
+                `createdAt` INTEGER,
+                `receiptKind` TEXT,
+                `receiptRrn` TEXT,
+                `receiptTrace` TEXT,
+                `receiptDateTime` TEXT,
+                `receiptCard` TEXT,
+                `receiptAmountRial` REAL,
+                `receiptTerminalId` TEXT,
+                `receiptBankName` TEXT,
+                `receiptCounterparty` TEXT,
+                `receiptVerified` INTEGER NOT NULL,
+                `receiptImage` TEXT,
+                `localReceiptImagePath` TEXT,
+                `needsSync` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+    }
+}
+
 /** همه‌ی مهاجرت‌های شناخته‌شده — به `Room.databaseBuilder(...).addMigrations(*ALL_MIGRATIONS)` داده می‌شود. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22)

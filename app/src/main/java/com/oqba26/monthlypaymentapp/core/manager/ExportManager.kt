@@ -2,11 +2,15 @@ package com.oqba26.monthlypaymentapp.core.manager
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.FileProvider
+import com.oqba26.monthlypaymentapp.data.model.ExpenseRecord
+import com.oqba26.monthlypaymentapp.data.model.ExpenseType
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
+import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -70,7 +74,8 @@ class ExportManager @Inject constructor(
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(chooser)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("ExportManager", "خطا در خروجی و اشتراک‌گذاری گزارش سالانه $year", e)
             false
         }
     }
@@ -95,5 +100,66 @@ class ExportManager @Inject constructor(
         val chooser = Intent.createChooser(intent, "اشتراک‌گذاری رسید")
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
+    }
+
+    fun exportExpensesCsv(
+        expenses: List<ExpenseRecord>,
+        label: String,
+    ): Boolean {
+        val csv = StringBuilder()
+        csv.append('\uFEFF')
+        csv.append("نوع,عنوان,مبلغ (تومان),روش پرداخت,سال,ماه,تاریخ ثبت,بانک,طرف حساب,شماره مرجع,کد پیگیری,توضیحات\n")
+
+        fun q(value: String?): String = "\"${(value ?: "").replace("\"", "\"\"")}\""
+
+        expenses.sortedByDescending { it.timestamp }.forEach { exp ->
+            val typeTitle = ExpenseType.title(exp.expenseType)
+            val methodTitle = PaymentMethod.fromCode(exp.paymentMethod).persianTitle
+            val dateText = exp.receiptDateTime?.takeIf { it.isNotBlank() }
+                ?: formatTimestampToPersianDateTime(exp.timestamp)
+            csv.append(
+                listOf(
+                    q(typeTitle),
+                    q(exp.title),
+                    exp.amount.toLong().toString(),
+                    q(methodTitle),
+                    exp.shamsiYear.toString(),
+                    getPersianMonthName(exp.shamsiMonth),
+                    q(dateText),
+                    q(exp.receiptBankName),
+                    q(exp.receiptCounterparty),
+                    q(exp.receiptRrn),
+                    q(exp.receiptTrace),
+                    q(exp.description),
+                ).joinToString(",")
+            )
+            csv.append('\n')
+        }
+
+        return try {
+            val safeLabel = label.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.ifBlank { "all" }
+            val file = File(context.cacheDir, "Expenses_${safeLabel}.csv")
+            FileOutputStream(file).use { it.write(csv.toString().toByteArray(Charsets.UTF_8)) }
+
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(intent, "اشتراک‌گذاری گزارش خرج‌کردها")
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+            true
+        } catch (e: Exception) {
+            Log.e("ExportManager", "خطا در خروجی CSV خرج‌کردها", e)
+            false
+        }
     }
 }

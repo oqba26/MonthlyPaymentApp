@@ -76,7 +76,9 @@ class VoiceSearchService @Inject constructor() {
             val responseString = response.body?.string().orEmpty()
             val parsed = json.decodeFromString<SttResponse>(responseString)
             val cleanedText = parsed.text.trim().trimEnd('.', '،', '!', '؟')
-            Log.d(TAG, "Recognized text: $cleanedText")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Recognized text length=${cleanedText.length}")
+            }
             Result.success(cleanedText)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to transcribe audio", e)

@@ -1,6 +1,7 @@
 package com.oqba26.monthlypaymentapp.core.notification
 
 import android.util.Log
+import com.oqba26.monthlypaymentapp.BuildConfig
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
@@ -22,7 +23,9 @@ class PaymentFcmService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d(TAG, "FCM token refreshed")
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "FCM token refreshed")
+        }
         val coordinator = EntryPointAccessors.fromApplication(
             applicationContext,
             PaymentFcmEntryPoint::class.java,
@@ -48,7 +51,9 @@ class PaymentFcmService : FirebaseMessagingService() {
         val type = message.data["type"]
         if (type != null && type != "payment_created") return
 
-        Log.d(TAG, "FCM push received: ${message.data}")
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "FCM push received: type=$type")
+        }
         val coordinator = EntryPointAccessors.fromApplication(
             applicationContext,
             PaymentFcmEntryPoint::class.java,

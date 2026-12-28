@@ -10,6 +10,8 @@ import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
 import com.oqba26.monthlypaymentapp.data.repository.SettingsRepository
 import android.content.Context
+import android.net.Uri
+import android.util.Log
 import com.oqba26.monthlypaymentapp.core.notification.PaymentAlertSyncCoordinator
 import com.oqba26.monthlypaymentapp.core.worker.PaymentSyncWorker
 import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
@@ -508,6 +510,38 @@ class SettingsViewModel @Inject constructor(
     private val _snapshots = MutableStateFlow<List<SnapshotInfo>>(emptyList())
     val snapshots: StateFlow<List<SnapshotInfo>> = _snapshots.asStateFlow()
 
+    val externalBackupFolderLabel: StateFlow<String?> = settingsRepository.autoBackupFolderLabelFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun configureExternalBackupFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val result = backupManager.configureExternalBackupTree(treeUri)
+            result.onSuccess { cfg ->
+                val msg = when {
+                    cfg.existingSnapshotCount > 0 ->
+                        "پوشه «${cfg.folderLabel}» متصل شد (${cfg.existingSnapshotCount.toString().toPersianDigits()} نسخه پشتیبان موجود پیدا شد)."
+                    cfg.initialBackupCreated ->
+                        "پوشه «${cfg.folderLabel}» متصل شد و اولین نسخه پشتیبان ذخیره شد."
+                    else ->
+                        "پوشه «${cfg.folderLabel}» برای پشتیبان‌گیری خودکار متصل شد."
+                }
+                _toastMessage.emit(msg)
+                loadSnapshots()
+            }.onFailure { err ->
+                Log.e("SettingsViewModel", "خطا در اتصال پوشه خارجی پشتیبان", err)
+                _toastMessage.emit(err.message ?: "خطا در اتصال پوشه پشتیبان خارجی")
+            }
+        }
+    }
+
+    fun clearExternalBackupFolder() {
+        viewModelScope.launch {
+            backupManager.clearExternalBackupTree()
+            _toastMessage.emit("اتصال پوشه پشتیبان خارجی حذف شد (فایل‌ها روی گوشی باقی می‌مانند).")
+            loadSnapshots()
+        }
+    }
+
     fun loadSnapshots() {
         viewModelScope.launch { _snapshots.value = backupManager.listSnapshots() }
     }
@@ -516,10 +550,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val serverPersonIds = networkRepository.getPersonsFlow().first().map { it.id }.toSet()
             val serverPaymentIds = networkRepository.getPaymentsFlow().first().map { it.id }.toSet()
+            val serverExpenseIds = networkRepository.getExpensesFlow().first().map { it.id }.toSet()
             val ok = backupManager.restoreSnapshot(
-                file = info.file,
+                snapshot = info,
                 extraServerPersonIds = serverPersonIds,
                 extraServerPaymentIds = serverPaymentIds,
+                extraServerExpenseIds = serverExpenseIds,
             )
             _toastMessage.emit(
                 if (ok) "اطلاعات از نسخه‌ی خودکار بازگردانی شد. لطفاً برنامه را مجدد اجرا کنید."
@@ -537,13 +573,16 @@ class SettingsViewModel @Inject constructor(
                 backupManager.createSnapshot(BackupManager.REASON_BEFORE_RESTORE)
                 val serverPersonIds = networkRepository.getPersonsFlow().first().map { it.id }.toSet()
                 val serverPaymentIds = networkRepository.getPaymentsFlow().first().map { it.id }.toSet()
+                val serverExpenseIds = networkRepository.getExpensesFlow().first().map { it.id }.toSet()
                 localPersonRepository.restoreBackup(
                     backupData = backupData,
                     extraServerPersonIds = serverPersonIds,
                     extraServerPaymentIds = serverPaymentIds,
+                    extraServerExpenseIds = serverExpenseIds,
                 )
                 _toastMessage.emit("اطلاعات با موفقیت بازیابی شد! لطفاً برنامه را مجدد اجرا کنید.")
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("SettingsViewModel", "خطا در بازیابی فایل پشتیبان JSON", e)
                 _toastMessage.emit("خطا در بازیابی اطلاعات: فایل نامعتبر است.")
             }
         }

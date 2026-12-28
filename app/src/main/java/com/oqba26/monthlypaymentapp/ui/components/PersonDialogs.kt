@@ -387,31 +387,10 @@ fun AddNewPersonDialog(
                                 selectedMethod = initialPaymentMethod,
                                 onMethodSelected = { initialPaymentMethod = it }
                             )
-                        } else {
-                            OutlinedTextField(
-                                value = monthlyCommitment,
-                                onValueChange = { value ->
-                                    if (value.length <= 12) {
-                                        val digitsOnly = value.filter { it.isDigit() || (it in '\u0660'..'\u0669') || (it in '\u06f0'..'\u06f9') }
-                                        monthlyCommitment = digitsOnly.map {
-                                            when (it) {
-                                                in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
-                                                in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()
-                                                else -> it
-                                            }
-                                        }.joinToString("")
-                                    }
-                                },
-                                label = { Text("مبلغ تعهد ماهانه (تومان) - اختیاری") },
-                                modifier = Modifier.fillMaxWidth(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                visualTransformation = PersianNumberVisualTransformation(),
-                                placeholder = { Text("اگر مبلغ ثابتی پرداخت می‌کند وارد کنید") }
-                            )
                         }
                     }
 
-                    if (!isAnonymous) {
+                    if (!isAnonymous && !isMosqueCategory) {
                         // انتخاب ماه و سال شروع
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
@@ -473,7 +452,7 @@ fun AddNewPersonDialog(
                             onClick = {
                                 if (!isSubmitting && (isAnonymous || name.isNotBlank())) {
                                     isSubmitting = true
-                                    val commitment = monthlyCommitment.toDoubleOrNull() ?: 0.0
+                                    val commitment = if (isMosqueCategory) 0.0 else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
                                     val initial = initialPaymentAmount.toDoubleOrNull() ?: 0.0
                                     onConfirm(
                                         name,

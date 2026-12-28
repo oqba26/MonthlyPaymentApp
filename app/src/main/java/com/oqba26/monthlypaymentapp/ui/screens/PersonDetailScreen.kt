@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
@@ -80,6 +81,7 @@ import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 import com.oqba26.monthlypaymentapp.viewmodel.ContactMatch
 import com.oqba26.monthlypaymentapp.viewmodel.MonthStatus
 import com.oqba26.monthlypaymentapp.viewmodel.MonthUiModel
+import com.oqba26.monthlypaymentapp.viewmodel.PersonKnownCard
 import com.oqba26.monthlypaymentapp.viewmodel.PersonScreenEvent
 import com.oqba26.monthlypaymentapp.viewmodel.PersonViewModel
 
@@ -102,6 +104,7 @@ fun PersonDetailScreen(
     var editingPayment by remember { mutableStateOf<PaymentRecord?>(null) }
     var addingPaymentMonth by remember { mutableStateOf<Int?>(null) }
     var editingPerson by remember { mutableStateOf(value = false) }
+    var cardToUnlink by remember { mutableStateOf<PersonKnownCard?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         val displayName = detailState.person?.let { p ->
@@ -122,6 +125,13 @@ fun PersonDetailScreen(
                 year = detailState.selectedYear,
             ) { offset ->
                 viewModel.onEvent(PersonScreenEvent.ChangeYear(offset))
+            }
+
+            if (detailState.knownCards.isNotEmpty()) {
+                KnownCardsBanner(
+                    cards = detailState.knownCards,
+                    onUnlinkClick = { cardToUnlink = it }
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -258,6 +268,108 @@ fun PersonDetailScreen(
                 contactViewModel.findSimilarContacts(name)
             }
         )
+    }
+
+    cardToUnlink?.let { card ->
+        Dialog(onDismissRequest = { cardToUnlink = null }) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "حذف اتصال کارت",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "آیا مطمئن هستید که کارت \u2066${card.displayCard.toPersianDigits()}\u2069 از این شخص جدا شود؟ (پرداخت‌ها و تصاویر رسید حذف نمی‌شوند و فقط تشخیص خودکار این کارت متوقف می‌شود.)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.unlinkKnownCard(personId, card.cardKey)
+                                    cardToUnlink = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("حذف اتصال")
+                            }
+                            OutlinedButton(
+                                onClick = { cardToUnlink = null },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("لغو")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnownCardsBanner(
+    cards: List<PersonKnownCard>,
+    onUnlinkClick: (PersonKnownCard) -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CreditCard,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "کارت‌های شناخته‌شده (${cards.size.toString().toPersianDigits()})",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            cards.forEach { card ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "\u2066${card.displayCard.toPersianDigits()}\u2069 • ${card.usageCount.toString().toPersianDigits()} پرداخت",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onUnlinkClick(card) }) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "حذف اتصال کارت",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -421,28 +533,6 @@ fun UpdatePersonDialog(
                         }
                     }
 
-                    if (isMosqueCategory) {
-                        OutlinedTextField(
-                            value = monthlyCommitment,
-                            onValueChange = { value ->
-                                if (value.length <= 12) {
-                                    val digitsOnly = value.filter { it.isDigit() || (((it in '\u0660'..'\u0669') || (it in '\u06f0'..'\u06f9'))) }
-                                    monthlyCommitment = digitsOnly.map { 
-                                        when (it) {
-                                            in '\u0660'..'\u0669' -> ((it.code - '\u0660'.code) + '0'.code).toChar()
-                                            in '\u06f0'..'\u06f9' -> ((it.code - '\u06f0'.code) + '0'.code).toChar()
-                                            else -> it
-                                        }
-                                    }.joinToString("")
-                                }
-                            },
-                            label = { Text("مبلغ تعهد ماهانه (تومان)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            visualTransformation = PersianNumberVisualTransformation()
-                        )
-                    }
-
                     if (similarContacts.isNotEmpty()) {
                         Text(
                             "موارد مشابه پیدا شده:",
@@ -485,47 +575,49 @@ fun UpdatePersonDialog(
                         }
                     }
 
-                    // انتخاب ماه و سال شروع
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            // سال
-                            Box(modifier = Modifier.weight(1f)) {
-                                var expandedYear by remember { mutableStateOf(false) }
-                                OutlinedButton(
-                                    onClick = { expandedYear = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("سال ${startYear.toString().toPersianDigits()}")
-                                }
-                                DropdownMenu(expanded = expandedYear, onDismissRequest = { expandedYear = false }) {
-                                    (currentShamsiYear - 1..currentShamsiYear + 1).forEach { y ->
-                                        DropdownMenuItem(
-                                            text = { Text(y.toString().toPersianDigits()) },
-                                            onClick = { startYear = y; expandedYear = false }
-                                        )
+                    if (!isMosqueCategory) {
+                        // انتخاب ماه و سال شروع
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // سال
+                                Box(modifier = Modifier.weight(1f)) {
+                                    var expandedYear by remember { mutableStateOf(false) }
+                                    OutlinedButton(
+                                        onClick = { expandedYear = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("سال ${startYear.toString().toPersianDigits()}")
+                                    }
+                                    DropdownMenu(expanded = expandedYear, onDismissRequest = { expandedYear = false }) {
+                                        (currentShamsiYear - 1..currentShamsiYear + 1).forEach { y ->
+                                            DropdownMenuItem(
+                                                text = { Text(y.toString().toPersianDigits()) },
+                                                onClick = { startYear = y; expandedYear = false }
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            // ماه
-                            Box(modifier = Modifier.weight(1f)) {
-                                var expandedMonth by remember { mutableStateOf(false) }
-                                OutlinedButton(
-                                    onClick = { expandedMonth = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(getPersianMonthName(startMonth))
-                                }
-                                DropdownMenu(expanded = expandedMonth, onDismissRequest = { expandedMonth = false }) {
-                                    (1..12).forEach { m ->
-                                        DropdownMenuItem(
-                                            text = { Text(getPersianMonthName(m)) },
-                                            onClick = { startMonth = m; expandedMonth = false }
-                                        )
+                                // ماه
+                                Box(modifier = Modifier.weight(1f)) {
+                                    var expandedMonth by remember { mutableStateOf(false) }
+                                    OutlinedButton(
+                                        onClick = { expandedMonth = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(getPersianMonthName(startMonth))
+                                    }
+                                    DropdownMenu(expanded = expandedMonth, onDismissRequest = { expandedMonth = false }) {
+                                        (1..12).forEach { m ->
+                                            DropdownMenuItem(
+                                                text = { Text(getPersianMonthName(m)) },
+                                                onClick = { startMonth = m; expandedMonth = false }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -540,7 +632,7 @@ fun UpdatePersonDialog(
                         Button(
                             onClick = {
                                 if (name.isNotBlank()) {
-                                    val commitment = monthlyCommitment.toDoubleOrNull() ?: 0.0
+                                    val commitment = if (isMosqueCategory) initialCommitment else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
                                     onConfirm(name, phoneNumber, commitment, startMonth, startYear, isAnonymous)
                                 }
                             },
@@ -748,6 +840,21 @@ fun MonthListItem(
                 if (desc.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(text = desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (PaymentMethod.fromCode(month.payment.paymentMethod) == PaymentMethod.POS) {
+                    val hasImg = !month.payment.receiptImage.isNullOrBlank() || !month.payment.localReceiptImagePath.isNullOrBlank()
+                    val statusText = when {
+                        month.payment.receiptVerified -> "✅ رسید تاییدشده"
+                        hasImg -> "📎 دارای تصویر رسید"
+                        else -> "⚠️ بدون رسید"
+                    }
+                    val statusColor = when {
+                        month.payment.receiptVerified -> Color(0xFF2E7D32)
+                        hasImg -> MaterialTheme.colorScheme.primary
+                        else -> Color(0xFFEF6C00)
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(text = statusText, style = MaterialTheme.typography.labelSmall, color = statusColor, fontWeight = FontWeight.Medium)
                 }
             } else if (month.payments.isNotEmpty() && (month.status == MonthStatus.PARTIAL || month.payments.size > 1)) {
                 Spacer(modifier = Modifier.height(6.dp))

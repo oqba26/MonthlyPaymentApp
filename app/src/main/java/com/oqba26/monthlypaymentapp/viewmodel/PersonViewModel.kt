@@ -19,6 +19,7 @@ import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReader
 import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
+import com.oqba26.monthlypaymentapp.data.provider.ReceiptCardMatcher
 import com.oqba26.monthlypaymentapp.data.remote.VoiceSearchService
 import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
 import com.oqba26.monthlypaymentapp.data.repository.NetworkRepository
@@ -253,7 +254,25 @@ class PersonViewModel @Inject constructor(
                             remainingAmount = remainingAmount
                         )
                     }
-                    PersonDetailUiState(person, year, monthStates)
+                    val knownCards = allPayments
+                        .asSequence()
+                        .filter { it.personId == personId && it.category == personCategory }
+                        .mapNotNull { payment ->
+                            val key = ReceiptCardMatcher.normalizeCardKey(payment.receiptCard) ?: return@mapNotNull null
+                            Triple(key, payment.receiptCard!!.trim(), DailyReconciliationCalculator.effectivePaymentTimeMillis(payment))
+                        }
+                        .groupBy { it.first }
+                        .map { (key, entries) ->
+                            val latest = entries.maxByOrNull { it.third }
+                            PersonKnownCard(
+                                cardKey = key,
+                                displayCard = latest?.second.orEmpty(),
+                                usageCount = entries.size,
+                                lastTimestamp = latest?.third ?: 0L
+                            )
+                        }
+                        .sortedByDescending { it.lastTimestamp }
+                    PersonDetailUiState(person, year, monthStates, knownCards)
                 }
             }
         }
@@ -277,8 +296,9 @@ class PersonViewModel @Inject constructor(
                                 combine(
                                     networkRepository.getPersonsFlow(),
                                     networkRepository.getPaymentsFlow(),
+                                    networkRepository.getExpensesFlow(),
                                     networkRepository.hasServerDataFlow(),
-                                ) { persons, payments, hasServerData ->
+                                ) { persons, payments, expenses, hasServerData ->
                                     if (hasServerData) {
                                         if (!snapshotTakenThisSession) {
                                             // آخرین خط دفاع: قبل از اولین ادغام هر اجرا، وضعیت فعلی
@@ -291,6 +311,7 @@ class PersonViewModel @Inject constructor(
                                             paymentAlertSyncCoordinator.handleRealtimeServerSnapshot(persons, payments)
                                         }
                                         localPersonRepository.mergeFromServer(persons, payments)
+                                        localPersonRepository.mergeExpensesFromServer(expenses)
                                         initialRealtimeSyncDone = true
                                         true
                                     } else false
@@ -391,6 +412,11 @@ class PersonViewModel @Inject constructor(
                         normalizeEpochMillis(if ((it.createdAt ?: 0L) > 0L) it.createdAt!! else it.timestamp)
                     }?.takeIf { it > 0L }
                     val lastPaymentAmount = if (personCyclePayments.isNotEmpty()) personCyclePayments.sumOf { it.amount } else null
+                    val lastPaymentMethod = latestPayment?.paymentMethod
+                    val lastPaymentHasVerifiedReceipt = personCyclePayments.any { it.receiptVerified }
+                    val lastPaymentHasReceiptImage = personCyclePayments.any {
+                        !it.receiptImage.isNullOrBlank() || !it.localReceiptImagePath.isNullOrBlank()
+                    }
 
                     val unpaidCalc = if (category == "mosque" || person.isAnonymous) {
                         com.oqba26.monthlypaymentapp.data.provider.UnpaidPeriodsCalculation()
@@ -436,7 +462,10 @@ class PersonViewModel @Inject constructor(
                         currentMonthRemainingAmount = currentMonthRemainingAmount,
                         needsSync = person.needsSync,
                         lastPaymentTime = lastPaymentTime,
-                        lastPaymentAmount = lastPaymentAmount
+                        lastPaymentAmount = lastPaymentAmount,
+                        lastPaymentMethod = lastPaymentMethod,
+                        lastPaymentHasVerifiedReceipt = lastPaymentHasVerifiedReceipt,
+                        lastPaymentHasReceiptImage = lastPaymentHasReceiptImage
                     )
                 }
 
@@ -529,6 +558,8 @@ class PersonViewModel @Inject constructor(
                     unpaidPersons = filteredUnpaid,
                     paidPersons = filteredPaid,
                     archivedPersons = archivedPersons,
+                    allActivePersons = unpaidModels + paidModels,
+                    activeCategory = category,
                     payments = allPayments
                 )
             }.collect { newUiState ->
@@ -679,7 +710,9 @@ class PersonViewModel @Inject constructor(
                     val currentDay = getCurrentShamsiDay()
                     val currentMonth = getCurrentShamsiMonth()
                     val currentYear = getCurrentShamsiYear()
-                    val isMosque = _currentCategory.value == "mosque"
+                    val targetPerson = localPersonRepository.getPersonById(event.personId)
+                    val category = targetPerson?.category ?: _currentCategory.value
+                    val isMosque = category == "mosque"
                     val (targetYear, targetMonth) = if (isMosque) {
                         currentYear to currentMonth
                     } else {
@@ -690,7 +723,6 @@ class PersonViewModel @Inject constructor(
                             currentDay = currentDay
                         )
                     }
-                    val category = _currentCategory.value
 
                     val record = createPaymentRecord(
                         personId = event.personId,
@@ -1082,6 +1114,42 @@ class PersonViewModel @Inject constructor(
                     resp.warnings
                 }
             )
+        )
+    }
+
+    fun unlinkKnownCard(personId: String, cardKey: String) {
+        viewModelScope.launch {
+            val person = localPersonRepository.getPersonById(personId) ?: return@launch
+            val matching = localPersonRepository.getAllPayments().filter { p ->
+                p.personId == personId &&
+                    p.category == person.category &&
+                    ReceiptCardMatcher.normalizeCardKey(p.receiptCard) == cardKey
+            }
+            if (matching.isEmpty()) return@launch
+            matching.forEach { payment ->
+                localPersonRepository.insertPaymentLocally(
+                    payment.copy(receiptCard = null)
+                )
+            }
+            _toastMessage.emit("اتصال کارت با موفقیت حذف شد.")
+        }
+    }
+
+    suspend fun matchPersonsByReceiptCard(
+        maskedCard: String?,
+        category: String,
+    ): List<com.oqba26.monthlypaymentapp.data.provider.CardPersonMatch> {
+        val allPersons = localPersonRepository.getAllPersonsFlow().first()
+        val activeIds = allPersons
+            .filter { !it.isArchived && it.category == category }
+            .map { it.id }
+            .toSet()
+        val allPayments = localPersonRepository.getAllPayments()
+        return ReceiptCardMatcher.findMatchingPersonsByCard(
+            maskedCard = maskedCard,
+            payments = allPayments,
+            activePersonIds = activeIds,
+            category = category,
         )
     }
 

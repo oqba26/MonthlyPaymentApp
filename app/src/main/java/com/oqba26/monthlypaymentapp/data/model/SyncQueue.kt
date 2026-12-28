@@ -9,7 +9,7 @@ enum class SyncOperation {
 }
 
 enum class SyncType {
-    PERSON, PAYMENT
+    PERSON, PAYMENT, EXPENSE
 }
 
 @Entity(tableName = "sync_queue")

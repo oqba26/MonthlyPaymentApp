@@ -134,6 +134,7 @@ class SyncManager @Inject constructor(
         val now = System.currentTimeMillis()
         val persons = localRepository.getAllPersons().associateBy(com.oqba26.monthlypaymentapp.data.model.Person::id)
         val payments = localRepository.getAllPayments().associateBy(com.oqba26.monthlypaymentapp.data.model.PaymentRecord::id)
+        val expenses = localRepository.getAllExpenses().associateBy(com.oqba26.monthlypaymentapp.data.model.ExpenseRecord::id)
         var failed = false
 
         for (item in effective) {
@@ -143,6 +144,7 @@ class SyncManager @Inject constructor(
                 when (item.type) {
                     SyncType.PERSON -> syncPerson(item, persons[item.entityId])
                     SyncType.PAYMENT -> syncPayment(item, payments[item.entityId])
+                    SyncType.EXPENSE -> syncExpense(item, expenses[item.entityId])
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "خطا در سینک آیتم ${item.id}", e)
@@ -275,6 +277,31 @@ class SyncManager @Inject constructor(
                     val uploadedName = saved.receiptImage
                     if (!uploadedName.isNullOrBlank() && uploadedName != payment.receiptImage) {
                         localRepository.updatePaymentReceiptImage(payment.id, uploadedName)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    private suspend fun syncExpense(
+        item: SyncQueue,
+        expense: com.oqba26.monthlypaymentapp.data.model.ExpenseRecord?,
+    ): Boolean = when (item.operation) {
+        SyncOperation.DELETE -> networkRepository.deleteExpense(item.entityId)
+
+        SyncOperation.INSERT, SyncOperation.UPDATE -> {
+            if (expense == null) {
+                Log.e(TAG, "رکورد محلی خرج‌کرد ${item.entityId} پیدا نشد — آیتم در صف نگه داشته شد")
+                false
+            } else {
+                val saved = networkRepository.upsertExpenseReturningRecord(expense)
+                if (saved != null) {
+                    val uploadedName = saved.receiptImage
+                    if (!uploadedName.isNullOrBlank() && uploadedName != expense.receiptImage) {
+                        localRepository.updateExpenseReceiptImage(expense.id, uploadedName)
                     }
                     true
                 } else {

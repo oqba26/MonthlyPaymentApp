@@ -6,5 +6,6 @@ import android.annotation.SuppressLint
 @kotlinx.serialization.Serializable
 data class BackupData(
     val persons: List<Person>,
-    val payments: List<PaymentRecord>
+    val payments: List<PaymentRecord>,
+    val expenses: List<ExpenseRecord> = emptyList()
 )

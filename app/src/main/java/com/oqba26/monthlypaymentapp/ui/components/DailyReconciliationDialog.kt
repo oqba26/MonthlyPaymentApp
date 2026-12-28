@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -599,6 +600,24 @@ private fun DailyPersonGroupCard(group: DailyPersonGroup) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (entry.paymentMethod == PaymentMethod.POS) {
+                        val badgeText = when {
+                            entry.receiptVerified -> "✅ رسید تاییدشده"
+                            entry.hasReceiptImage -> "📎 دارای تصویر رسید"
+                            else -> "⚠️ بدون رسید"
+                        }
+                        val badgeColor = when {
+                            entry.receiptVerified -> Color(0xFF2E7D32)
+                            entry.hasReceiptImage -> MaterialTheme.colorScheme.primary
+                            else -> Color(0xFFEF6C00)
+                        }
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
                 Text(
                     text = "${formatNumberAsPersian(entry.amount)} ت",
@@ -705,7 +724,18 @@ private fun DailyPersonGroupCard(group: DailyPersonGroup) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
+                                    text = buildString {
+                                        append("بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}")
+                                        if (entry.paymentMethod == PaymentMethod.POS) {
+                                            append(
+                                                when {
+                                                    entry.receiptVerified -> " • ✅ رسید"
+                                                    entry.hasReceiptImage -> " • 📎 تصویر"
+                                                    else -> " • ⚠️ بدون رسید"
+                                                }
+                                            )
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)

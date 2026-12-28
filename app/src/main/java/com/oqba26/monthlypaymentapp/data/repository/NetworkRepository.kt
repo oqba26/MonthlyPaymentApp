@@ -6,6 +6,8 @@ import com.oqba26.monthlypaymentapp.data.model.AppSettingUpsertPayload
 import com.oqba26.monthlypaymentapp.data.model.AuthRequest
 import com.oqba26.monthlypaymentapp.data.model.AuthResponse
 import com.oqba26.monthlypaymentapp.data.model.DeviceRecord
+import com.oqba26.monthlypaymentapp.data.model.ExpenseOcrResponse
+import com.oqba26.monthlypaymentapp.data.model.ExpenseRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.data.provider.DefaultCommitmentResolver
@@ -52,6 +54,7 @@ class NetworkRepository(
         const val APP_SETTING_CARD_NUMBERS = "card_numbers"
         const val APP_SETTING_REVOKED_DEVICES = "revoked_devices"
         const val APP_SETTING_MASTER_KEY_HASH = "master_key_hash"
+        const val APP_SETTING_MOSQUE_SHARED_ACCOUNT = "mosque_shared_account_config"
     }
 
     sealed interface MasterKeyLookupResult {
@@ -67,11 +70,13 @@ class NetworkRepository(
     private val pocketBase = ApiClient.pocketBase
     private val _personsFlow = MutableStateFlow<List<Person>>(emptyList())
     private val _paymentsFlow = MutableStateFlow<List<PaymentRecord>>(emptyList())
+    private val _expensesFlow = MutableStateFlow<List<ExpenseRecord>>(emptyList())
     private val _devicesFlow = MutableStateFlow<List<DeviceRecord>>(emptyList())
     private val _revokedDeviceIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val _masterKeyHash = MutableStateFlow<String?>(null)
     fun getDevicesFlow(): Flow<List<DeviceRecord>> = _devicesFlow.asStateFlow()
     fun getRevokedDeviceIdsFlow(): Flow<Set<String>> = _revokedDeviceIdsFlow.asStateFlow()
+    fun getExpensesFlow(): Flow<List<ExpenseRecord>> = _expensesFlow.asStateFlow()
 
     @Volatile
     private var isObservingRealtime = false
@@ -81,6 +86,7 @@ class NetworkRepository(
     private val authRefreshMutex = Mutex()
     private val deletedPaymentIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val deletedPersonIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val deletedExpenseIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val repositoryScope = CoroutineScope(Dispatchers.IO)
 
     /**
@@ -190,7 +196,7 @@ class NetworkRepository(
             try {
                 while (true) {
                     try {
-                        pocketBase.listenRealtimeEvents(listOf("persons", "payments", "devices", "app_settings")).collect { event ->
+                        pocketBase.listenRealtimeEvents(listOf("persons", "payments", "expenses", "devices", "app_settings")).collect { event ->
                             Log.d("PocketBase-Realtime", "Change detected in PocketBase: ${event.event} / ${event.action}")
                             if (event.event == "PB_CONNECT") {
                                 // در اتصال اول اگر داده‌ای دریافت نشده و refresh اولیه هم در حال اجرا نیست، همگام‌سازی کن؛
@@ -230,6 +236,7 @@ class NetworkRepository(
         _hasServerData.value = false
         _personsFlow.value = emptyList()
         _paymentsFlow.value = emptyList()
+        _expensesFlow.value = emptyList()
         _devicesFlow.value = emptyList()
         _revokedDeviceIdsFlow.value = emptySet()
         _masterKeyHash.value = null
@@ -416,6 +423,70 @@ class NetworkRepository(
 
     fun getPaymentsFlow(): Flow<List<PaymentRecord>> = _paymentsFlow.asStateFlow()
 
+    // --- Expense Operations ---
+    suspend fun upsertExpenseReturningRecord(expense: ExpenseRecord): ExpenseRecord? {
+        return executeAuthenticated<ExpenseRecord?>("upsertExpense", null) {
+            val localFile = expense.localReceiptImagePath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { java.io.File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+            pocketBase.upsertExpense(expense, receiptImageFile = localFile)
+        }
+    }
+
+    suspend fun deleteExpense(expenseId: String): Boolean {
+        deletedExpenseIds.add(expenseId)
+        _expensesFlow.update { list -> list.filterNot { it.id == expenseId } }
+
+        val safeId = PocketBaseClient.escapeFilterValue(expenseId)
+        val maxRetries = 2
+        for (retries in 1..maxRetries) {
+            val ok = executeAuthenticated("deleteExpense attempt=$retries", false) {
+                pocketBase.deleteRecordByFilter("expenses", "id='$safeId'")
+            }
+            if (ok) {
+                _expensesFlow.update { list -> list.filterNot { it.id == expenseId } }
+                return true
+            }
+            if (retries < maxRetries) {
+                delay((1000L * retries).milliseconds)
+            }
+        }
+        return false
+    }
+
+    suspend fun scanExpenseReceipt(imageFile: java.io.File): Result<ExpenseOcrResponse> {
+        if (!ensureValidAuthToken()) {
+            return Result.failure(IllegalStateException("نشست کاربری فعال نیست؛ لطفاً دوباره وارد شوید"))
+        }
+        val firstAttempt = com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.scanExpenseReceipt(
+            imageFile = imageFile,
+            authToken = pocketBase.authToken
+        )
+        val err = firstAttempt.exceptionOrNull()
+        if (err is PocketBaseHttpException && err.isAuthError && ensureValidAuthToken(forceRefresh = true)) {
+            return com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.scanExpenseReceipt(
+                imageFile = imageFile,
+                authToken = pocketBase.authToken
+            )
+        }
+        return firstAttempt
+    }
+
+    suspend fun downloadExpenseReceiptImage(
+        expenseId: String,
+        serverFileName: String,
+        targetFile: java.io.File,
+    ): Result<java.io.File> {
+        ensureValidAuthToken()
+        return com.oqba26.monthlypaymentapp.data.remote.ReceiptOcrService.downloadExpenseReceiptImage(
+            expenseId = expenseId,
+            serverFileName = serverFileName,
+            targetFile = targetFile,
+            authToken = pocketBase.authToken
+        )
+    }
+
     /**
      * واکشی کامل داده‌ها از سرور.
      */
@@ -428,10 +499,21 @@ class NetworkRepository(
     private suspend fun executeRefreshLocked(verifiedAuth: Boolean = false): Boolean {
         val rawPersons = pocketBase.getAllRecords<Person>("persons")
         val rawPayments = pocketBase.getAllRecords<PaymentRecord>("payments", sort = "-timestamp")
+        val rawExpenses = try {
+            pocketBase.getAllRecords<ExpenseRecord>("expenses", sort = "-timestamp")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("PocketBase", "Failed to fetch expenses: ${e.message}")
+            null
+        }
 
         // حذف رکوردهایی که سرور دیگر آن‌ها را برنمی‌گرداند از لیست حذفیات موقت
         deletedPersonIds.removeAll { id -> rawPersons.none { it.id == id } }
         deletedPaymentIds.removeAll { id -> rawPayments.none { it.id == id } }
+        if (rawExpenses != null) {
+            deletedExpenseIds.removeAll { id -> rawExpenses.none { it.id == id } }
+        }
 
         // محافظت در برابر پاسخ خالی اشتباهی (مثل توکن قدیمی کالکشن users که HTTP 200 با لیست خالی برمی‌گرداند):
         // قبل از اینکه لیست خالی به‌عنوان «حذف همه‌ی اطلاعات» به دیتابیس محلی برود، نشست pay_users را اجباراً بررسی می‌کنیم.
@@ -448,12 +530,15 @@ class NetworkRepository(
 
         _personsFlow.value = persons
         _paymentsFlow.value = payments
+        if (rawExpenses != null) {
+            _expensesFlow.value = rawExpenses.filterNot { it.id in deletedExpenseIds }
+        }
 
         refreshDevicesOnly()
         refreshAppSettings(persons, payments)
         _hasServerData.value = true
 
-        Log.d("PocketBase", "Refresh Success: ${persons.size} persons, ${payments.size} payments, ${_devicesFlow.value.size} devices")
+        Log.d("PocketBase", "Refresh Success: ${persons.size} persons, ${payments.size} payments, ${_expensesFlow.value.size} expenses, ${_devicesFlow.value.size} devices")
         return true
     }
 
@@ -522,6 +607,28 @@ class NetworkRepository(
                 val decoded = decodeCommitmentHistory(historyRecord.value)
                 if (decoded.isNotEmpty()) {
                     settingsRepo.saveDefaultCommitmentHistory(decoded)
+                }
+            }
+        }
+
+        if (settingsRepo.isMosqueSharedAccountPendingSync()) {
+            val localConfig = settingsRepo.getMosqueSharedAccountConfig()
+            if (saveMosqueSharedAccountConfig(localConfig)) {
+                settingsRepo.setMosqueSharedAccountPendingSync(false)
+            }
+        } else {
+            val sharedRecord = records?.find { it.key == APP_SETTING_MOSQUE_SHARED_ACCOUNT }
+            if (sharedRecord != null && sharedRecord.value.isNotBlank()) {
+                runCatching {
+                    val obj = Json.decodeFromString<Map<String, String>>(sharedRecord.value)
+                    MosqueSharedAccountConfig(
+                        personalShareInitial = obj["personalShareInitial"]?.toDoubleOrNull() ?: 0.0,
+                        personalShareStartAt = obj["personalShareStartAt"]?.toLongOrNull() ?: 0L,
+                        salaryHeldInBank = obj["salaryHeldInBank"]?.toDoubleOrNull() ?: 0.0,
+                        updatedAt = obj["updatedAt"]?.toLongOrNull() ?: 0L,
+                    )
+                }.getOrNull()?.let { remoteConfig ->
+                    settingsRepo.saveMosqueSharedAccountConfig(remoteConfig)
                 }
             }
         }
@@ -867,6 +974,28 @@ class NetworkRepository(
             )
             pocketBase.updateRecord("devices", recordId, updated)
             refreshDevicesOnly()
+            true
+        }
+    }
+
+    suspend fun saveMosqueSharedAccountConfig(config: MosqueSharedAccountConfig): Boolean {
+        return executeAuthenticated("saveMosqueSharedAccountConfig", false) {
+            val map = mapOf(
+                "personalShareInitial" to config.personalShareInitial.toString(),
+                "personalShareStartAt" to config.personalShareStartAt.toString(),
+                "salaryHeldInBank" to config.salaryHeldInBank.toString(),
+                "updatedAt" to config.updatedAt.toString(),
+            )
+            val payload = AppSettingUpsertPayload(
+                key = APP_SETTING_MOSQUE_SHARED_ACCOUNT,
+                value = Json.encodeToString(map),
+                updatedAt = System.currentTimeMillis(),
+            )
+            pocketBase.upsertRecord(
+                collectionName = "app_settings",
+                filterQuery = "key='$APP_SETTING_MOSQUE_SHARED_ACCOUNT'",
+                body = payload,
+            )
             true
         }
     }

@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -110,7 +111,7 @@ class UpdateManager(private val context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("UpdateManager", "خطا در بررسی نسخه جدید", e)
         }
         null
     }
@@ -183,7 +184,7 @@ class UpdateManager(private val context: Context) {
             }
             context.startActivity(intent)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("UpdateManager", "خطا در اجرای فایل نصب APK", e)
             Toast.makeText(context, "خطا در اجرای فایل نصب: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
@@ -195,7 +196,7 @@ class UpdateManager(private val context: Context) {
             }
             context.startActivity(intent)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("UpdateManager", "خطا در بازکردن لینک در مرورگر", e)
         }
     }
 
@@ -219,7 +220,7 @@ class UpdateManager(private val context: Context) {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("UpdateManager", "خطا در پاک‌سازی دانلودهای قبلی", e)
         }
     }
 

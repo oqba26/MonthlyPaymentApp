@@ -116,7 +116,6 @@ fun PersonScreen(
     val contactState by contactViewModel.uiState.collectAsState()
     
     val personForSmsDialog = contactState.personForSmsDialog
-    val bulkSmsQueueForDialog = contactState.bulkSmsQueueForDialog
     
     val isAddPersonDialogShown by viewModel.showAddPersonDialog.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
@@ -128,7 +127,6 @@ fun PersonScreen(
 
     var personToArchive by remember { mutableStateOf<PersonUiModel?>(null) }
     var personForBulkPayment by remember { mutableStateOf<PersonUiModel?>(null) }
-    val showBulkSelection = contactState.showBulkSmsDialog
 
     val reorderableState = rememberReorderableLazyListState(
         onMove = { from, to ->
@@ -371,17 +369,6 @@ fun PersonScreen(
         )
     }
 
-    if (bulkSmsQueueForDialog.isNotEmpty()) {
-        SelectCardDialog(
-            cardNumbers = cardNumbers,
-            onCardSelected = { card ->
-                contactViewModel.startBulkSms(bulkSmsQueueForDialog, card)
-                contactViewModel.onDismissSmsDialog()
-            },
-            onDismiss = { contactViewModel.onDismissSmsDialog() }
-        )
-    }
-
     if (isAddPersonDialogShown) {
         val currentCategory by viewModel.currentCategory.collectAsState()
         AddNewPersonDialog(
@@ -448,21 +435,11 @@ fun PersonScreen(
         )
     }
 
-    if (showBulkSelection) {
-        val debtors = (uiState.unpaidPersons + uiState.paidPersons).filter { it.debtCount > 0 }
-        BulkSmsSelectionDialog(
-            debtors = debtors,
-            onStart = { selected ->
-                contactViewModel.onBulkSelectionConfirmed(selected)
-            },
-            onDismiss = { contactViewModel.onDismissBulkSmsDialog() }
-        )
-    }
-
     if (showFinancialReportDialog) {
         FinancialReportDialog(
             data = financialReportData,
             initialTab = financialReportInitialTab,
+            isMosqueCategory = currentCategory == "mosque",
             onDismiss = { viewModel.onDismissFinancialReport() }
         )
     }
@@ -473,20 +450,6 @@ fun PersonScreen(
             onRefreshBank = { viewModel.refreshPayamHesabIncomes() },
             onDismiss = { viewModel.onDismissDailyReconciliation() }
         )
-    }
-
-    if (contactState.currentBulkIndex != -1) {
-        val person = contactState.bulkSmsQueue.getOrNull(contactState.currentBulkIndex)
-        if (person != null) {
-            BulkSmsProgressDialog(
-                currentName = person.name,
-                currentIndex = contactState.currentBulkIndex,
-                total = contactState.bulkSmsQueue.size,
-                onSend = { contactViewModel.processNextBulkSms() },
-                onSkip = { contactViewModel.skipBulkSms() },
-                onCancel = { contactViewModel.cancelBulkSms() }
-            )
-        }
     }
 }
 
@@ -677,6 +640,7 @@ fun DashboardCard(
 fun FinancialReportDialog(
     data: FinancialReportData,
     initialTab: Int = 0,
+    isMosqueCategory: Boolean = false,
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
@@ -726,7 +690,7 @@ fun FinancialReportDialog(
                             onClick = { selectedTab = 0 },
                             label = {
                                 Text(
-                                    text = "بر اساس ماه تعهد",
+                                    text = if (isMosqueCategory) "بر اساس ماه پرداخت" else "بر اساس ماه تعهد",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1338,6 +1302,24 @@ fun PersonListItem(
                             text = "مبلغ: ${formatNumberAsPersian(amount)} تومان",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (com.oqba26.monthlypaymentapp.data.model.PaymentMethod.fromCode(person.lastPaymentMethod) == com.oqba26.monthlypaymentapp.data.model.PaymentMethod.POS) {
+                        val receiptBadge = when {
+                            person.lastPaymentHasVerifiedReceipt -> "✅ رسید تاییدشده"
+                            person.lastPaymentHasReceiptImage -> "📎 دارای تصویر رسید"
+                            else -> "⚠️ بدون رسید"
+                        }
+                        val receiptColor = when {
+                            person.lastPaymentHasVerifiedReceipt -> androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                            person.lastPaymentHasReceiptImage -> MaterialTheme.colorScheme.primary
+                            else -> androidx.compose.ui.graphics.Color(0xFFEF6C00)
+                        }
+                        Text(
+                            text = receiptBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = receiptColor,
                             fontWeight = FontWeight.Medium
                         )
                     }

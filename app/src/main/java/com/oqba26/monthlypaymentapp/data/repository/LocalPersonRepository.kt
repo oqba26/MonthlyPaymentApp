@@ -3,11 +3,13 @@
 package com.oqba26.monthlypaymentapp.data.repository
 
 import androidx.room.withTransaction
+import com.oqba26.monthlypaymentapp.data.dao.ExpenseDao
 import com.oqba26.monthlypaymentapp.data.dao.PaymentDao
 import com.oqba26.monthlypaymentapp.data.dao.PersonDao
 import com.oqba26.monthlypaymentapp.data.dao.SyncQueueDao
 import com.oqba26.monthlypaymentapp.data.database.AppDatabase
 import com.oqba26.monthlypaymentapp.data.model.BackupData
+import com.oqba26.monthlypaymentapp.data.model.ExpenseRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import com.oqba26.monthlypaymentapp.data.model.SyncQueue
@@ -23,25 +25,39 @@ class LocalPersonRepository(
     private val personDao: PersonDao,
     private val paymentDao: PaymentDao,
     private val syncQueueDao: SyncQueueDao,
+    private val expenseDao: ExpenseDao,
     private val database: AppDatabase
 ) {
     private val recentlyDeletedPaymentIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val recentlyDeletedPersonIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val recentlyDeletedExpenseIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val recentlySyncedPersonIds = ConcurrentHashMap<String, Long>()
     private val recentlySyncedPaymentIds = ConcurrentHashMap<String, Long>()
+    private val recentlySyncedExpenseIds = ConcurrentHashMap<String, Long>()
     // Reads
     fun getAllPersonsFlow(): Flow<List<Person>> = personDao.getAllPersonsFlow()
     fun getAllPaymentsFlow(): Flow<List<PaymentRecord>> = paymentDao.getAllPaymentsFlow()
+    fun getAllExpensesFlow(): Flow<List<ExpenseRecord>> = expenseDao.getAllExpensesFlow()
     fun getPersonByIdFlow(personId: String): Flow<Person?> = personDao.getPersonByIdFlow(personId)
     fun getPaymentsForPersonFlow(personId: String): Flow<List<PaymentRecord>> =
         paymentDao.getPaymentsForPersonFlow(personId)
 
     suspend fun getPaymentById(paymentId: String): PaymentRecord? = paymentDao.getPaymentById(paymentId)
+    suspend fun getExpenseById(expenseId: String): ExpenseRecord? = expenseDao.getExpenseById(expenseId)
     suspend fun getPaymentsByReceiptRrn(rrn: String): List<PaymentRecord> =
         if (rrn.isBlank()) emptyList() else paymentDao.getPaymentsByReceiptRrn(rrn)
+    suspend fun getExpensesByReceiptRrn(rrn: String): List<ExpenseRecord> =
+        if (rrn.isBlank()) emptyList() else expenseDao.getExpensesByReceiptRrn(rrn)
+    suspend fun getExpensesByReceiptTrace(trace: String): List<ExpenseRecord> =
+        if (trace.isBlank()) emptyList() else expenseDao.getExpensesByReceiptTrace(trace)
     suspend fun updatePaymentReceiptImage(paymentId: String, serverFileName: String) {
         if (serverFileName.isNotBlank()) {
             paymentDao.updateReceiptImage(paymentId, serverFileName)
+        }
+    }
+    suspend fun updateExpenseReceiptImage(expenseId: String, serverFileName: String) {
+        if (serverFileName.isNotBlank()) {
+            expenseDao.updateReceiptImage(expenseId, serverFileName)
         }
     }
     suspend fun getPersonById(personId: String): Person? = personDao.getPersonById(personId)
@@ -167,11 +183,47 @@ class LocalPersonRepository(
         }
     }
 
+    suspend fun mergeExpensesFromServer(expenses: List<ExpenseRecord>) {
+        database.withTransaction {
+            val localExpenses = expenseDao.getAllExpenses()
+            val pendingIds = syncQueueDao.getAllPending().map { it.entityId }.toSet() + recentlyDeletedExpenseIds
+
+            val plan = SyncMerger.planExpenses(localExpenses, expenses, pendingIds)
+            if (plan.upserts.isNotEmpty()) expenseDao.insertAll(plan.upserts)
+
+            recentlyDeletedExpenseIds.removeAll { id -> expenses.none { it.id == id } }
+
+            val nowMs = System.currentTimeMillis()
+            val serverIds = expenses.map { it.id }.toSet()
+            val graceIds = SyncMerger.activeRecentlySyncedIds(
+                entries = recentlySyncedExpenseIds,
+                serverIds = serverIds,
+                nowMs = nowMs,
+                graceMs = RECENTLY_SYNCED_GRACE_MS
+            )
+            recentlySyncedExpenseIds.keys.retainAll(graceIds)
+
+            val offlineExpenses = localExpenses.filter { it.needsSync && it.id !in serverIds && it.id !in pendingIds }
+            for (e in offlineExpenses) {
+                expenseDao.insertAll(listOf(e))
+                syncQueueDao.insert(SyncQueue(entityId = e.id, type = SyncType.EXPENSE, operation = SyncOperation.INSERT))
+            }
+
+            val deletedIds = localExpenses
+                .filter { !it.needsSync && it.id !in serverIds && it.id !in pendingIds && it.id !in graceIds }
+                .map { it.id }
+            if (deletedIds.isNotEmpty()) {
+                expenseDao.deleteByIds(deletedIds)
+            }
+        }
+    }
+
     // Backup/Restore
     suspend fun getDataForBackup(): BackupData {
         val persons = personDao.getAllPersons()
         val payments = paymentDao.getAllPayments()
-        return BackupData(persons = persons, payments = payments)
+        val expenses = expenseDao.getAllExpenses()
+        return BackupData(persons = persons, payments = payments, expenses = expenses)
     }
 
     /**
@@ -189,17 +241,22 @@ class LocalPersonRepository(
         backupData: BackupData,
         extraServerPersonIds: Set<String> = emptySet(),
         extraServerPaymentIds: Set<String> = emptySet(),
+        extraServerExpenseIds: Set<String> = emptySet(),
     ) {
         recentlyDeletedPersonIds.clear()
         recentlyDeletedPaymentIds.clear()
+        recentlyDeletedExpenseIds.clear()
         recentlySyncedPersonIds.clear()
         recentlySyncedPaymentIds.clear()
+        recentlySyncedExpenseIds.clear()
         database.withTransaction {
             val existingPersonIds = personDao.getAllPersons().map { it.id }.toSet()
             val existingPaymentIds = paymentDao.getAllPayments().map { it.id }.toSet()
+            val existingExpenseIds = expenseDao.getAllExpenses().map { it.id }.toSet()
 
             personDao.deleteAll()
             paymentDao.deleteAllPaymentRecords()
+            expenseDao.deleteAll()
             syncQueueDao.deleteAll()
 
             val safePersons = backupData.persons.map { p ->
@@ -208,21 +265,34 @@ class LocalPersonRepository(
                 p.copy(id = id, name = name, needsSync = true)
             }
             val safePayments = backupData.payments.map { it.copy(needsSync = true) }
+            val safeExpenses = backupData.expenses.map { e ->
+                val id = e.id.ifBlank { UUID.randomUUID().toString() }
+                e.copy(id = id, needsSync = true)
+            }
 
             val restoredPersonIds = safePersons.map { it.id }.toSet()
             val restoredPaymentIds = safePayments.map { it.id }.toSet()
+            val restoredExpenseIds = safeExpenses.map { it.id }.toSet()
 
             val removedPersonIds = (existingPersonIds + extraServerPersonIds) - restoredPersonIds
             val removedPaymentIds = (existingPaymentIds + extraServerPaymentIds) - restoredPaymentIds
+            val removedExpenseIds = (existingExpenseIds + extraServerExpenseIds) - restoredExpenseIds
 
             recentlyDeletedPersonIds.addAll(removedPersonIds)
             recentlyDeletedPaymentIds.addAll(removedPaymentIds)
+            recentlyDeletedExpenseIds.addAll(removedExpenseIds)
 
             personDao.insertAll(safePersons)
             paymentDao.insertAllPaymentRecords(safePayments)
+            if (safeExpenses.isNotEmpty()) expenseDao.insertAll(safeExpenses)
 
             // حذف رکوردهایی که روی گوشی یا سرور بوده ولی در نسخه پشتیبان نیستند
             // تا در سینک بعدی دوباره برنگردند.
+            removedExpenseIds.forEach { id ->
+                syncQueueDao.insert(
+                    SyncQueue(entityId = id, type = SyncType.EXPENSE, operation = SyncOperation.DELETE)
+                )
+            }
             removedPaymentIds.forEach { id ->
                 syncQueueDao.insert(
                     SyncQueue(entityId = id, type = SyncType.PAYMENT, operation = SyncOperation.DELETE)
@@ -243,6 +313,11 @@ class LocalPersonRepository(
             safePayments.forEach {
                 syncQueueDao.insert(
                     SyncQueue(entityId = it.id, type = SyncType.PAYMENT, operation = SyncOperation.INSERT)
+                )
+            }
+            safeExpenses.forEach {
+                syncQueueDao.insert(
+                    SyncQueue(entityId = it.id, type = SyncType.EXPENSE, operation = SyncOperation.INSERT)
                 )
             }
         }
@@ -296,9 +371,33 @@ class LocalPersonRepository(
         }
     }
 
+    suspend fun insertExpenseLocally(expense: ExpenseRecord) {
+        database.withTransaction {
+            expenseDao.insertAll(listOf(expense.copy(needsSync = true)))
+            syncQueueDao.insert(SyncQueue(entityId = expense.id, type = SyncType.EXPENSE, operation = SyncOperation.INSERT))
+        }
+    }
+
+    suspend fun updateExpenseLocally(expense: ExpenseRecord) {
+        database.withTransaction {
+            expenseDao.insertAll(listOf(expense.copy(needsSync = true)))
+            syncQueueDao.insert(SyncQueue(entityId = expense.id, type = SyncType.EXPENSE, operation = SyncOperation.UPDATE))
+        }
+    }
+
+    suspend fun deleteExpenseLocally(expenseId: String) {
+        recentlySyncedExpenseIds.remove(expenseId)
+        recentlyDeletedExpenseIds.add(expenseId)
+        database.withTransaction {
+            expenseDao.deleteById(expenseId)
+            syncQueueDao.insert(SyncQueue(entityId = expenseId, type = SyncType.EXPENSE, operation = SyncOperation.DELETE))
+        }
+    }
+
     /** خواندن یک‌باره (نه Flow) — برای استفاده داخل تراکنش و در [com.oqba26.monthlypaymentapp.data.sync.SyncManager]. */
     suspend fun getAllPersons(): List<Person> = personDao.getAllPersons()
     suspend fun getAllPayments(): List<PaymentRecord> = paymentDao.getAllPayments()
+    suspend fun getAllExpenses(): List<ExpenseRecord> = expenseDao.getAllExpenses()
 
     fun getSyncQueueFlow() = syncQueueDao.getAllPendingFlow()
     suspend fun getPendingSyncItems() = syncQueueDao.getAllPending()
@@ -323,6 +422,10 @@ class LocalPersonRepository(
                     SyncType.PAYMENT -> {
                         paymentDao.markSynced(item.entityId)
                         recentlySyncedPaymentIds[item.entityId] = nowMs
+                    }
+                    SyncType.EXPENSE -> {
+                        expenseDao.markSynced(item.entityId)
+                        recentlySyncedExpenseIds[item.entityId] = nowMs
                     }
                 }
             }

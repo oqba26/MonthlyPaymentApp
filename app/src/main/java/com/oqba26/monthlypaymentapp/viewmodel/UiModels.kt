@@ -27,13 +27,18 @@ data class PersonUiModel(
     val currentMonthRemainingAmount: Double = 0.0,
     val needsSync: Boolean = false,
     val lastPaymentTime: Long? = null,
-    val lastPaymentAmount: Double? = null
+    val lastPaymentAmount: Double? = null,
+    val lastPaymentMethod: String? = null,
+    val lastPaymentHasVerifiedReceipt: Boolean = false,
+    val lastPaymentHasReceiptImage: Boolean = false
 )
 
 data class PersonListUiState(
     val unpaidPersons: List<PersonUiModel> = emptyList(),
     val paidPersons: List<PersonUiModel> = emptyList(),
     val archivedPersons: List<PersonUiModel> = emptyList(),
+    val allActivePersons: List<PersonUiModel> = emptyList(),
+    val activeCategory: String = "salary",
     val payments: List<PaymentRecord> = emptyList(),
     val bulkSmsQueue: List<PersonUiModel> = emptyList(),
     val currentBulkIndex: Int = -1,
@@ -52,10 +57,18 @@ data class ContactMatch(
     val phoneNumber: String
 )
 
+data class PersonKnownCard(
+    val cardKey: String,
+    val displayCard: String,
+    val usageCount: Int,
+    val lastTimestamp: Long
+)
+
 data class PersonDetailUiState(
     val person: Person? = null,
     val selectedYear: Int = 0,
-    val monthStates: List<MonthUiModel> = emptyList()
+    val monthStates: List<MonthUiModel> = emptyList(),
+    val knownCards: List<PersonKnownCard> = emptyList()
 )
 
 data class MonthUiModel(

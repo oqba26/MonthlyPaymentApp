@@ -676,6 +676,7 @@ fun AddPaymentDialog(
     defaultAmount: Double,
     commitmentAmount: Double = defaultAmount,
     initialDescription: String = "",
+    initialReceiptScanState: ReceiptScanUiState = ReceiptScanUiState(),
     onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
     onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
     onDismiss: () -> Unit,
@@ -701,7 +702,7 @@ fun AddPaymentDialog(
     var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(initialDescription) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
-    var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
+    var receiptScanState by remember { mutableStateOf(initialReceiptScanState) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
 
@@ -934,6 +935,8 @@ fun BulkPaymentDialog(
     commitmentAmount: Double = defaultAmount,
     periodRemainingAmounts: Map<Int, Double> = emptyMap(),
     periodCommitmentAmounts: Map<Int, Double> = emptyMap(),
+    personName: String? = null,
+    initialReceiptScanState: ReceiptScanUiState = ReceiptScanUiState(),
     onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
     onConfirm: (periodAmounts: Map<Int, Double>, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
     onDismiss: () -> Unit,
@@ -944,7 +947,7 @@ fun BulkPaymentDialog(
     var adjustmentMode by remember { mutableStateOf(PaymentAdjustmentMode.SURPLUS) }
     var adjustmentText by remember { mutableStateOf("") }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
-    var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
+    var receiptScanState by remember { mutableStateOf(initialReceiptScanState) }
     var isSubmitting by remember { mutableStateOf(false) }
 
     val baseAmountPerMonth = amountText.toDoubleOrNull() ?: 0.0
@@ -1001,10 +1004,11 @@ fun BulkPaymentDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "پرداخت دسته جمعی",
+                            text = if (personName.isNullOrBlank()) "پرداخت دسته جمعی" else "پرداخت دسته جمعی برای $personName",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "بستن")

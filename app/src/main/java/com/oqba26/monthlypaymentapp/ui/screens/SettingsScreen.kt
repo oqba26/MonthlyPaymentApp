@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -80,6 +81,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.oqba26.monthlypaymentapp.core.manager.BackupManager
 import com.oqba26.monthlypaymentapp.core.manager.SnapshotInfo
+import com.oqba26.monthlypaymentapp.core.manager.SnapshotStorageLocation
 import com.oqba26.monthlypaymentapp.utils.CYCLE_START_DAY
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
 import com.oqba26.monthlypaymentapp.utils.PersianDigitsTransformation
@@ -103,7 +105,10 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun SettingsScreen(onLogout: () -> Unit) {
+fun SettingsScreen(
+    onLogout: () -> Unit,
+    onOpenBulkSms: () -> Unit = {},
+) {
     val context = LocalContext.current
     val viewModel: SettingsViewModel = hiltViewModel()
     val coroutineScope = rememberCoroutineScope()
@@ -115,6 +120,17 @@ fun SettingsScreen(onLogout: () -> Unit) {
     var showSnapshotDialog by remember { mutableStateOf(false) }
     var snapshotToRestore by remember { mutableStateOf<SnapshotInfo?>(null) }
     val snapshots by viewModel.snapshots.collectAsState()
+    val externalBackupFolderLabel by viewModel.externalBackupFolderLabel.collectAsState()
+    val isOperatorModeTop by viewModel.isOperatorMode.collectAsState()
+    val isMasterDeviceTop by viewModel.isMasterDevice.collectAsState()
+
+    val externalBackupFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.configureExternalBackupFolder(treeUri)
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { message ->
@@ -276,6 +292,42 @@ fun SettingsScreen(onLogout: () -> Unit) {
             onFontSelected = { viewModel.onFontSelected(it) }
         )
 
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "یادآور پیامکی گروهی",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "انتخاب بدهکاران حقوق ماهانه و ارسال یادآور گروهی",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = onOpenBulkSms) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Message,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("انتخاب افراد", fontSize = 12.sp)
+                }
+            }
+        }
+
         val canShowBackup = !isOperatorMode || allowOperatorBackup
         if (canShowBackup) {
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -316,6 +368,56 @@ fun SettingsScreen(onLogout: () -> Unit) {
             ) {
                 Text(stringResource(R.string.auto_backup_button), fontSize = 13.sp)
             }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "پوشه پشتیبان خارجی (Documents)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (externalBackupFolderLabel != null) {
+                            "مسیر فعال: $externalBackupFolderLabel — حتی با حذف یا پاک‌کردن داده برنامه باقی می‌ماند."
+                        } else {
+                            "با انتخاب پوشه Documents، یک نسخه خودکار بیرون از حافظه برنامه ذخیره می‌شود تا در صورت حذف یا Clear Data از بین نرود."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                BackupManager.copyBackupFolderNameToClipboard(context)
+                                BackupManager.showFolderPickerGuideToast(context)
+                                externalBackupFolderLauncher.launch(BackupManager.buildDocumentsInitialUri())
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                if (externalBackupFolderLabel != null) "تغییر پوشه" else "انتخاب پوشه Documents",
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (externalBackupFolderLabel != null) {
+                            TextButton(
+                                onClick = { viewModel.clearExternalBackupFolder() }
+                            ) {
+                                Text("قطع اتصال", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         val canShowLogout = !isOperatorMode || allowOperatorLogout
@@ -340,6 +442,7 @@ fun SettingsScreen(onLogout: () -> Unit) {
     if (showSnapshotDialog) {
         SnapshotListDialog(
             snapshots = snapshots,
+            showExpenseCount = !isOperatorModeTop || isMasterDeviceTop,
             onSelect = { snapshotToRestore = it },
             onDismiss = { showSnapshotDialog = false }
         )
@@ -446,6 +549,7 @@ fun SettingsScreen(onLogout: () -> Unit) {
 @Composable
 private fun SnapshotListDialog(
     snapshots: List<SnapshotInfo>,
+    showExpenseCount: Boolean,
     onSelect: (SnapshotInfo) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -487,16 +591,27 @@ private fun SnapshotListDialog(
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold
                                     )
+                                    val baseSummary = stringResource(
+                                        R.string.auto_backup_item_summary,
+                                        snapshot.personCount.toString().toPersianDigits(),
+                                        snapshot.paymentCount.toString().toPersianDigits()
+                                    )
+                                    val fullSummary = if (showExpenseCount && snapshot.expenseCount > 0) {
+                                        "$baseSummary، ${snapshot.expenseCount.toString().toPersianDigits()} خرج‌کرد"
+                                    } else {
+                                        baseSummary
+                                    }
                                     Text(
-                                        text = stringResource(
-                                            R.string.auto_backup_item_summary,
-                                            snapshot.personCount.toString().toPersianDigits(),
-                                            snapshot.paymentCount.toString().toPersianDigits()
-                                        ),
+                                        text = fullSummary,
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    val locationLabel = when (snapshot.storageLocation) {
+                                        SnapshotStorageLocation.INTERNAL -> "حافظه داخلی برنامه"
+                                        SnapshotStorageLocation.EXTERNAL -> "پوشه خارجی (Documents)"
+                                        SnapshotStorageLocation.BOTH -> "داخلی + خارجی (Documents)"
+                                    }
                                     Text(
-                                        text = stringResource(snapshotReasonLabel(snapshot.reason)),
+                                        text = "${stringResource(snapshotReasonLabel(snapshot.reason))} • $locationLabel",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }

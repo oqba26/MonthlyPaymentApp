@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.oqba26.monthlypaymentapp.utils.CollectionCycleKey
@@ -20,6 +21,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+data class MosqueSharedAccountConfig(
+    val personalShareInitial: Double = 0.0,
+    val personalShareStartAt: Long = 0L,
+    val salaryHeldInBank: Double = 0.0,
+    val updatedAt: Long = 0L,
+) {
+    val isConfigured: Boolean get() = personalShareStartAt > 0L
+}
 
 class SettingsRepository(context: Context) {
 
@@ -51,6 +61,15 @@ class SettingsRepository(context: Context) {
 
         /** آخرین versionCodeی که با آن اجرا شده — مبنای تشخیص ارتقای نسخه برای گرفتن snapshot. */
         val LAST_RUN_VERSION_CODE = intPreferencesKey("last_run_version_code")
+
+        val AUTO_BACKUP_TREE_URI = stringPreferencesKey("auto_backup_tree_uri")
+        val AUTO_BACKUP_FOLDER_LABEL = stringPreferencesKey("auto_backup_folder_label")
+
+        val MOSQUE_PERSONAL_SHARE_INITIAL = doublePreferencesKey("mosque_personal_share_initial")
+        val MOSQUE_PERSONAL_SHARE_START_AT = longPreferencesKey("mosque_personal_share_start_at")
+        val MOSQUE_SALARY_HELD_IN_BANK = doublePreferencesKey("mosque_salary_held_in_bank")
+        val MOSQUE_SHARED_ACCOUNT_UPDATED_AT = longPreferencesKey("mosque_shared_account_updated_at")
+        val PENDING_MOSQUE_SHARED_ACCOUNT_SYNC = booleanPreferencesKey("pending_mosque_shared_account_sync")
 
         const val FALLBACK_AMOUNT = 200000.0
         const val DEFAULT_FONT = "Estedad"
@@ -300,5 +319,70 @@ class SettingsRepository(context: Context) {
 
     suspend fun saveSalaryCycleOverrides(overrides: Map<CollectionCycleKey, Long>) {
         dataStore.edit { it[SALARY_CYCLE_OVERRIDES] = encodeCycleOverrides(overrides) }
+    }
+
+    val autoBackupTreeUriFlow: Flow<String?> = dataStore.data.map {
+        it[AUTO_BACKUP_TREE_URI]?.takeIf { s -> s.isNotBlank() }
+    }
+
+    val autoBackupFolderLabelFlow: Flow<String?> = dataStore.data.map {
+        it[AUTO_BACKUP_FOLDER_LABEL]?.takeIf { s -> s.isNotBlank() }
+    }
+
+    suspend fun getAutoBackupTreeUri(): String? =
+        dataStore.data.first()[AUTO_BACKUP_TREE_URI]?.takeIf { it.isNotBlank() }
+
+    suspend fun setAutoBackupTreeUri(uriString: String, folderLabel: String) {
+        dataStore.edit {
+            it[AUTO_BACKUP_TREE_URI] = uriString
+            it[AUTO_BACKUP_FOLDER_LABEL] = folderLabel
+        }
+    }
+
+    suspend fun clearAutoBackupTreeUri() {
+        dataStore.edit {
+            it.remove(AUTO_BACKUP_TREE_URI)
+            it.remove(AUTO_BACKUP_FOLDER_LABEL)
+        }
+    }
+
+    suspend fun hasValidAutoBackupTreePermission(context: Context): Boolean {
+        val uriString = getAutoBackupTreeUri() ?: return false
+        return try {
+            val target = android.net.Uri.parse(uriString)
+            context.contentResolver.persistedUriPermissions.any { perm ->
+                perm.uri == target && perm.isReadPermission && perm.isWritePermission
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    val mosqueSharedAccountConfigFlow: Flow<MosqueSharedAccountConfig> = dataStore.data.map { prefs ->
+        MosqueSharedAccountConfig(
+            personalShareInitial = prefs[MOSQUE_PERSONAL_SHARE_INITIAL] ?: 0.0,
+            personalShareStartAt = prefs[MOSQUE_PERSONAL_SHARE_START_AT] ?: 0L,
+            salaryHeldInBank = prefs[MOSQUE_SALARY_HELD_IN_BANK] ?: 0.0,
+            updatedAt = prefs[MOSQUE_SHARED_ACCOUNT_UPDATED_AT] ?: 0L,
+        )
+    }
+
+    suspend fun getMosqueSharedAccountConfig(): MosqueSharedAccountConfig =
+        mosqueSharedAccountConfigFlow.first()
+
+    suspend fun saveMosqueSharedAccountConfig(config: MosqueSharedAccountConfig) {
+        dataStore.edit { prefs ->
+            prefs[MOSQUE_PERSONAL_SHARE_INITIAL] = config.personalShareInitial
+            prefs[MOSQUE_PERSONAL_SHARE_START_AT] = config.personalShareStartAt
+            prefs[MOSQUE_SALARY_HELD_IN_BANK] = config.salaryHeldInBank
+            prefs[MOSQUE_SHARED_ACCOUNT_UPDATED_AT] = config.updatedAt
+        }
+    }
+
+    suspend fun isMosqueSharedAccountPendingSync(): Boolean =
+        dataStore.data.first()[PENDING_MOSQUE_SHARED_ACCOUNT_SYNC] ?: false
+
+    suspend fun setMosqueSharedAccountPendingSync(pending: Boolean) {
+        dataStore.edit { it[PENDING_MOSQUE_SHARED_ACCOUNT_SYNC] = pending }
     }
 }

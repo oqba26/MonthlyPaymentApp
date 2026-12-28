@@ -48,4 +48,9 @@ object DatabaseModule {
     fun provideSyncQueueDao(database: AppDatabase): com.oqba26.monthlypaymentapp.data.dao.SyncQueueDao {
         return database.syncQueueDao()
     }
+
+    @Provides
+    fun provideExpenseDao(database: AppDatabase): com.oqba26.monthlypaymentapp.data.dao.ExpenseDao {
+        return database.expenseDao()
+    }
 }

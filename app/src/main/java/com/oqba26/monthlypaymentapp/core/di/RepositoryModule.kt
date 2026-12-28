@@ -30,9 +30,10 @@ object RepositoryModule {
         personDao: PersonDao,
         paymentDao: PaymentDao,
         syncQueueDao: com.oqba26.monthlypaymentapp.data.dao.SyncQueueDao,
+        expenseDao: com.oqba26.monthlypaymentapp.data.dao.ExpenseDao,
         database: AppDatabase
     ): LocalPersonRepository {
-        return LocalPersonRepository(personDao, paymentDao, syncQueueDao, database)
+        return LocalPersonRepository(personDao, paymentDao, syncQueueDao, expenseDao, database)
     }
 
     @Provides

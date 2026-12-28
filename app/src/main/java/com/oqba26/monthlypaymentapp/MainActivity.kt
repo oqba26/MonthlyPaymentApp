@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Paid
@@ -94,21 +95,35 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.oqba26.monthlypaymentapp.data.model.ExpenseOcrResponse
+import com.oqba26.monthlypaymentapp.data.model.ExpenseReceiptAttachment
+import com.oqba26.monthlypaymentapp.data.model.ExpenseType
+import com.oqba26.monthlypaymentapp.ui.components.AddOrEditExpenseDialog
+import com.oqba26.monthlypaymentapp.ui.components.BulkSmsProgressDialog
+import com.oqba26.monthlypaymentapp.ui.components.BulkSmsSelectionDialog
+import com.oqba26.monthlypaymentapp.ui.components.ExpenseReceiptScanDialog
+import com.oqba26.monthlypaymentapp.ui.components.GlobalReceiptScanDialog
+import com.oqba26.monthlypaymentapp.ui.components.MosqueAddChoiceDialog
+import com.oqba26.monthlypaymentapp.ui.components.MosqueScanChoiceDialog
 import com.oqba26.monthlypaymentapp.ui.components.PermissionsDialog
+import com.oqba26.monthlypaymentapp.ui.components.SelectCardDialog
 import com.oqba26.monthlypaymentapp.ui.components.UpdateDialog
 import com.oqba26.monthlypaymentapp.ui.screens.ArchiveScreen
 import com.oqba26.monthlypaymentapp.ui.screens.AuthScreen
+import com.oqba26.monthlypaymentapp.ui.screens.MosqueHubScreen
 import com.oqba26.monthlypaymentapp.ui.screens.PaidListScreen
 import com.oqba26.monthlypaymentapp.ui.screens.PersonDetailScreen
 import com.oqba26.monthlypaymentapp.ui.screens.PersonScreen
 import com.oqba26.monthlypaymentapp.ui.screens.SettingsScreen
 import com.oqba26.monthlypaymentapp.ui.theme.MonthlyPaymentManagement2Theme
 import com.oqba26.monthlypaymentapp.utils.DownloadState
+import com.oqba26.monthlypaymentapp.utils.ReceiptImageHelper
 import com.oqba26.monthlypaymentapp.utils.UpdateInfo
 import com.oqba26.monthlypaymentapp.utils.UpdateManager
 import com.oqba26.monthlypaymentapp.viewmodel.ContactViewModel
 import com.oqba26.monthlypaymentapp.viewmodel.AuthViewModel
 import com.oqba26.monthlypaymentapp.viewmodel.AuthState
+import com.oqba26.monthlypaymentapp.viewmodel.MosqueExpenseViewModel
 import com.oqba26.monthlypaymentapp.viewmodel.PersonListType
 import com.oqba26.monthlypaymentapp.viewmodel.PersonScreenEvent
 import com.oqba26.monthlypaymentapp.viewmodel.PersonViewModel
@@ -353,9 +368,26 @@ fun AuthenticatedContent(
     onNotificationPersonConsumed: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val mosqueExpenseViewModel: MosqueExpenseViewModel = hiltViewModel()
+    val isOwnerAdmin by mosqueExpenseViewModel.isOwnerAdmin.collectAsState()
     var showExitDialog by remember { mutableStateOf(false) }
+    var showGlobalReceiptScan by remember { mutableStateOf(false) }
+    var mosqueMainTab by remember { mutableStateOf(0) }
+    var mosqueExpenseSubTab by remember { mutableStateOf(0) }
+    var showMosqueAddChoiceDialog by remember { mutableStateOf(false) }
+    var showMosqueScanChoiceDialog by remember { mutableStateOf(false) }
+    var showExpenseScanDialog by remember { mutableStateOf(false) }
+    var pendingExpenseDraft by remember {
+        mutableStateOf<Triple<String, ExpenseReceiptAttachment?, ExpenseOcrResponse?>?>(null)
+    }
     val context = LocalContext.current
     val targetPersonId by pendingNotificationPersonId.collectAsState()
+
+    LaunchedEffect(Unit) {
+        mosqueExpenseViewModel.toastMessage.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(Unit) {
         RealtimeSyncService.stop(context)
@@ -542,28 +574,39 @@ fun AuthenticatedContent(
                     } else if (currentRoute == Screen.Unpaid.route || currentRoute == Screen.Paid.route || currentRoute == Screen.Mosque.route) {
                         if (currentRoute == Screen.Unpaid.route || currentRoute == Screen.Mosque.route) {
                             FilledIconButton(
-                                onClick = { viewModel.onAddPersonClicked() },
+                                onClick = {
+                                    if (currentRoute == Screen.Mosque.route && isOwnerAdmin) {
+                                        showMosqueAddChoiceDialog = true
+                                    } else {
+                                        viewModel.onAddPersonClicked()
+                                    }
+                                },
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = Color.White
                                 )
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = "افزودن شخص")
+                                Icon(Icons.Default.Add, contentDescription = "افزودن")
                             }
-                            FilledIconButton(
-                                onClick = { contactViewModel.onBulkSmsClicked() },
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier.padding(start = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Message,
-                                    contentDescription = "Bulk SMS",
-                                    modifier = Modifier.graphicsLayer(scaleX = -1f)
-                                )
-                            }
+                        }
+                        FilledIconButton(
+                            onClick = {
+                                if (currentRoute == Screen.Mosque.route && isOwnerAdmin) {
+                                    showMosqueScanChoiceDialog = true
+                                } else {
+                                    showGlobalReceiptScan = true
+                                }
+                            },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.padding(start = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = "اسکن سراسری رسید کارتخوان"
+                            )
                         }
                         FilledIconButton(
                             onClick = { viewModel.onShowFinancialReport() },
@@ -602,10 +645,15 @@ fun AuthenticatedContent(
                 )
             }
             composable(Screen.Mosque.route) {
-                PersonScreen(
-                    viewModel = viewModel,
+                MosqueHubScreen(
+                    personViewModel = viewModel,
                     contactViewModel = contactViewModel,
-                    navController = navController
+                    expenseViewModel = mosqueExpenseViewModel,
+                    navController = navController,
+                    selectedMainTab = mosqueMainTab,
+                    onMainTabChange = { mosqueMainTab = it },
+                    selectedExpenseTab = mosqueExpenseSubTab,
+                    onExpenseTabChange = { mosqueExpenseSubTab = it },
                 )
             }
             composable(Screen.Paid.route) {
@@ -620,7 +668,13 @@ fun AuthenticatedContent(
             }
             composable(Screen.Settings.route) {
                 val authViewModel: AuthViewModel = hiltViewModel()
-                SettingsScreen(onLogout = { authViewModel.logout() })
+                SettingsScreen(
+                    onLogout = { authViewModel.logout() },
+                    onOpenBulkSms = {
+                        viewModel.onEvent(PersonScreenEvent.SetCategory("salary"))
+                        contactViewModel.onBulkSmsClicked()
+                    }
+                )
             }
             composable(
                 route = "person_detail/{personId}",
@@ -636,6 +690,134 @@ fun AuthenticatedContent(
                     )
                 }
             }
+        }
+    }
+
+    if (showGlobalReceiptScan) {
+        val scanCategory = if (currentRoute == Screen.Mosque.route) "mosque" else "salary"
+        GlobalReceiptScanDialog(
+            category = scanCategory,
+            viewModel = viewModel,
+            onDismiss = { showGlobalReceiptScan = false },
+        )
+    }
+
+    if (showMosqueAddChoiceDialog && isOwnerAdmin) {
+        MosqueAddChoiceDialog(
+            onAddPerson = {
+                showMosqueAddChoiceDialog = false
+                mosqueMainTab = 0
+                viewModel.onAddPersonClicked()
+            },
+            onAddExpense = {
+                showMosqueAddChoiceDialog = false
+                val defaultType = if (mosqueExpenseSubTab == 1) ExpenseType.PERSONAL else ExpenseType.MOSQUE
+                pendingExpenseDraft = Triple(defaultType, null, null)
+            },
+            onDismiss = { showMosqueAddChoiceDialog = false },
+        )
+    }
+
+    if (showMosqueScanChoiceDialog && isOwnerAdmin) {
+        MosqueScanChoiceDialog(
+            onScanExpense = {
+                showMosqueScanChoiceDialog = false
+                showExpenseScanDialog = true
+            },
+            onScanDonation = {
+                showMosqueScanChoiceDialog = false
+                showGlobalReceiptScan = true
+            },
+            onDismiss = { showMosqueScanChoiceDialog = false },
+        )
+    }
+
+    if (showExpenseScanDialog && isOwnerAdmin) {
+        ExpenseReceiptScanDialog(
+            onScan = { file -> mosqueExpenseViewModel.scanExpenseReceipt(file) },
+            onResultReady = { targetType, attachment, ocrResp ->
+                showExpenseScanDialog = false
+                mosqueMainTab = 1
+                mosqueExpenseSubTab = if (targetType == ExpenseType.PERSONAL) 1 else 0
+                pendingExpenseDraft = Triple(targetType, attachment, ocrResp)
+            },
+            onDismiss = { showExpenseScanDialog = false },
+        )
+    }
+
+    pendingExpenseDraft?.let { (initialType, initialAttachment, initialOcr) ->
+        if (isOwnerAdmin) {
+            AddOrEditExpenseDialog(
+                initialExpenseType = initialType,
+                initialAttachment = initialAttachment,
+                initialOcrResponse = initialOcr,
+                onScanReceipt = { file -> mosqueExpenseViewModel.scanExpenseReceipt(file) },
+                onConfirm = { title, amount, type, method, year, month, desc, attachment ->
+                    mosqueExpenseViewModel.addExpense(
+                        title = title,
+                        amount = amount,
+                        expenseType = type,
+                        paymentMethod = method,
+                        shamsiYear = year,
+                        shamsiMonth = month,
+                        description = desc,
+                        receiptAttachment = attachment,
+                    )
+                    mosqueMainTab = 1
+                    mosqueExpenseSubTab = if (type == ExpenseType.PERSONAL) 1 else 0
+                    pendingExpenseDraft = null
+                },
+                onDismiss = {
+                    ReceiptImageHelper.deleteTempScanSafely(initialAttachment?.localImagePath)
+                    pendingExpenseDraft = null
+                },
+            )
+        } else {
+            pendingExpenseDraft = null
+        }
+    }
+
+    val contactState by contactViewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
+    val cardNumbers by viewModel.cardNumbersFlow.collectAsState(initial = emptyList())
+
+    if (contactState.showBulkSmsDialog) {
+        val debtors = if (uiState.activeCategory == "salary") {
+            uiState.allActivePersons.filter { it.debtCount > 0 }
+        } else {
+            emptyList()
+        }
+        BulkSmsSelectionDialog(
+            debtors = debtors,
+            onStart = { selected ->
+                contactViewModel.onBulkSelectionConfirmed(selected)
+            },
+            onDismiss = { contactViewModel.onDismissBulkSmsDialog() }
+        )
+    }
+
+    if (contactState.bulkSmsQueueForDialog.isNotEmpty()) {
+        SelectCardDialog(
+            cardNumbers = cardNumbers,
+            onCardSelected = { card ->
+                contactViewModel.startBulkSms(contactState.bulkSmsQueueForDialog, card)
+                contactViewModel.onDismissSmsDialog()
+            },
+            onDismiss = { contactViewModel.onDismissSmsDialog() }
+        )
+    }
+
+    if (contactState.currentBulkIndex != -1) {
+        val person = contactState.bulkSmsQueue.getOrNull(contactState.currentBulkIndex)
+        if (person != null) {
+            BulkSmsProgressDialog(
+                currentName = person.name,
+                currentIndex = contactState.currentBulkIndex,
+                total = contactState.bulkSmsQueue.size,
+                onSend = { contactViewModel.processNextBulkSms() },
+                onSkip = { contactViewModel.skipBulkSms() },
+                onCancel = { contactViewModel.cancelBulkSms() }
+            )
         }
     }
 }

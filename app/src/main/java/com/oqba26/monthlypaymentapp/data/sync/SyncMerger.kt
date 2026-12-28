@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.data.sync
 
+import com.oqba26.monthlypaymentapp.data.model.ExpenseRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
 import java.util.UUID
@@ -52,6 +53,9 @@ object SyncMerger {
     private fun protectedPaymentIds(local: List<PaymentRecord>, pendingIds: Set<String>): Set<String> =
         pendingIds + local.filter { it.needsSync }.map { it.id }
 
+    private fun protectedExpenseIds(local: List<ExpenseRecord>, pendingIds: Set<String>): Set<String> =
+        pendingIds + local.filter { it.needsSync }.map { it.id }
+
     /**
      * @param idGenerator تولیدکنندهٔ شناسه؛ فقط برای تست‌پذیری قابل تزریق است.
      */
@@ -100,6 +104,28 @@ object SyncMerger {
                     )
                 },
             deleteIds = emptyList() // هرگز رکوردهای محلی را به خاطر غیبت در سرور حذف نمی‌کنیم
+        )
+    }
+
+    fun planExpenses(
+        local: List<ExpenseRecord>,
+        server: List<ExpenseRecord>,
+        pendingIds: Set<String>,
+    ): MergePlan<ExpenseRecord> {
+        val protectedIds = protectedExpenseIds(local, pendingIds)
+        val localById = local.associateBy { it.id }
+
+        return MergePlan(
+            upserts = server
+                .filterNot { it.id in protectedIds }
+                .map { remote ->
+                    val existingLocalPath = localById[remote.id]?.localReceiptImagePath
+                    remote.copy(
+                        localReceiptImagePath = existingLocalPath,
+                        needsSync = false
+                    )
+                },
+            deleteIds = emptyList()
         )
     }
 

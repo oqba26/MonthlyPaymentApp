@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.oqba26.monthlypaymentapp.data.model.ExpenseRecord
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 
 @Serializable
@@ -687,6 +688,128 @@ class PocketBaseClient(
             )
         }
         return json.decodeFromString<PaymentRecord>(response.bodyAsText())
+    }
+
+    /**
+     * ثبت/بروزرسانی خرج‌کرد در PocketBase بدون پاک‌کردن تصویر رسید قبلی.
+     * در صورت وجود [receiptImageFile] و نبود `receiptImage` در سرور، فایل به‌صورت `multipart/form-data` آپلود می‌شود.
+     */
+    suspend fun upsertExpense(
+        expense: ExpenseRecord,
+        receiptImageFile: File? = null,
+    ): ExpenseRecord {
+        val cleanBaseUrl = baseUrl.trimEnd('/')
+        val safeId = escapeFilterValue(expense.id)
+        val existing = getRecords<ExpenseRecord>("expenses", filter = "id='$safeId'")
+        val existingId = existing.firstOrNull()?.id
+        val shouldUploadFile = receiptImageFile != null &&
+            receiptImageFile.exists() &&
+            receiptImageFile.length() > 0L &&
+            expense.receiptImage.isNullOrBlank()
+
+        if (shouldUploadFile) {
+            val uploadFile = receiptImageFile ?: error("receiptImageFile unexpectedly null")
+            return withContext(Dispatchers.IO) {
+                val formBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
+                if (existingId == null) {
+                    formBuilder.addFormDataPart("id", expense.id)
+                }
+                formBuilder.addFormDataPart("title", expense.title)
+                formBuilder.addFormDataPart("amount", expense.amount.toString())
+                formBuilder.addFormDataPart("expenseType", expense.expenseType)
+                formBuilder.addFormDataPart("paymentMethod", expense.paymentMethod)
+                formBuilder.addFormDataPart("description", expense.description ?: "")
+                formBuilder.addFormDataPart("shamsiYear", expense.shamsiYear.toString())
+                formBuilder.addFormDataPart("shamsiMonth", expense.shamsiMonth.toString())
+                formBuilder.addFormDataPart("timestamp", expense.timestamp.toString())
+                expense.createdAt?.let { formBuilder.addFormDataPart("createdAt", it.toString()) }
+                expense.receiptKind?.let { formBuilder.addFormDataPart("receiptKind", it) }
+                expense.receiptRrn?.let { formBuilder.addFormDataPart("receiptRrn", it) }
+                expense.receiptTrace?.let { formBuilder.addFormDataPart("receiptTrace", it) }
+                expense.receiptDateTime?.let { formBuilder.addFormDataPart("receiptDateTime", it) }
+                expense.receiptCard?.let { formBuilder.addFormDataPart("receiptCard", it) }
+                expense.receiptAmountRial?.let { formBuilder.addFormDataPart("receiptAmountRial", it.toString()) }
+                expense.receiptTerminalId?.let { formBuilder.addFormDataPart("receiptTerminalId", it) }
+                expense.receiptBankName?.let { formBuilder.addFormDataPart("receiptBankName", it) }
+                expense.receiptCounterparty?.let { formBuilder.addFormDataPart("receiptCounterparty", it) }
+                formBuilder.addFormDataPart("receiptVerified", expense.receiptVerified.toString())
+                formBuilder.addFormDataPart(
+                    "receiptImage",
+                    uploadFile.name,
+                    uploadFile.asRequestBody("image/jpeg".toMediaTypeOrNull())
+                )
+
+                val url = if (existingId != null) {
+                    "$cleanBaseUrl/api/collections/expenses/records/$existingId"
+                } else {
+                    "$cleanBaseUrl/api/collections/expenses/records"
+                }
+                val reqBuilder = Request.Builder().url(url)
+                authToken?.let { token -> reqBuilder.header("Authorization", "Bearer $token") }
+                if (existingId != null) reqBuilder.patch(formBuilder.build()) else reqBuilder.post(formBuilder.build())
+
+                uploadClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw PocketBaseHttpException(
+                            resp.code,
+                            "خطا در ثبت خرج‌کرد همراه با رسید (${resp.code}): $raw"
+                        )
+                    }
+                    json.decodeFromString<ExpenseRecord>(raw)
+                }
+            }
+        }
+
+        val bodyJson = buildJsonObject {
+            if (existingId == null) put("id", expense.id)
+            put("title", expense.title)
+            put("amount", expense.amount)
+            put("expenseType", expense.expenseType)
+            put("paymentMethod", expense.paymentMethod)
+            put("description", expense.description ?: "")
+            put("shamsiYear", expense.shamsiYear)
+            put("shamsiMonth", expense.shamsiMonth)
+            put("timestamp", expense.timestamp)
+            expense.createdAt?.let { put("createdAt", it) }
+            expense.receiptKind?.let { put("receiptKind", it) }
+            expense.receiptRrn?.let { put("receiptRrn", it) }
+            expense.receiptTrace?.let { put("receiptTrace", it) }
+            expense.receiptDateTime?.let { put("receiptDateTime", it) }
+            expense.receiptCard?.let { put("receiptCard", it) }
+            expense.receiptAmountRial?.let { put("receiptAmountRial", it) }
+            expense.receiptTerminalId?.let { put("receiptTerminalId", it) }
+            expense.receiptBankName?.let { put("receiptBankName", it) }
+            expense.receiptCounterparty?.let { put("receiptCounterparty", it) }
+            put("receiptVerified", expense.receiptVerified)
+        }
+
+        val url = if (existingId != null) {
+            "$cleanBaseUrl/api/collections/expenses/records/$existingId"
+        } else {
+            "$cleanBaseUrl/api/collections/expenses/records"
+        }
+        val response = if (existingId != null) {
+            httpClient.patch(url) {
+                contentType(ContentType.Application.Json)
+                authToken?.let { token -> header(HttpHeaders.Authorization, "Bearer $token") }
+                setBody(bodyJson)
+            }
+        } else {
+            httpClient.post(url) {
+                contentType(ContentType.Application.Json)
+                authToken?.let { token -> header(HttpHeaders.Authorization, "Bearer $token") }
+                setBody(bodyJson)
+            }
+        }
+        if (!response.status.isSuccess()) {
+            val errorText = response.bodyAsText()
+            throw PocketBaseHttpException(
+                response.status.value,
+                "خطا در ثبت خرج‌کرد (${response.status.value}): $errorText"
+            )
+        }
+        return json.decodeFromString<ExpenseRecord>(response.bodyAsText())
     }
 
     private suspend fun subscribeRealtime(cleanBaseUrl: String, clientId: String, subscriptions: List<String>) {
