@@ -228,7 +228,13 @@ private fun MosqueExpensesContent(
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = { expenseViewModel.onSearchQueryChange(it) },
-                placeholder = { Text("جست‌وجو در عنوان، بانک، شماره مرجع...") },
+                placeholder = {
+                    Text(
+                        text = "جست‌وجو در عنوان، بانک یا مرجع...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (uiState.searchQuery.isNotBlank()) {
@@ -437,10 +443,32 @@ private fun ExpenseSummaryCard(
 
                         val bal = liveBankState.latestBalance
                         if (bal != null) {
-                            SummaryMoneyRow(
-                                label = "آخرین موجودی (${formatTimestampToPersianDateTime(bal.timestamp)}):",
-                                amount = bal.balanceToman,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "آخرین موجودی پست‌بانک:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = formatTimestampToPersianDateTime(bal.timestamp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${formatNumberAsPersian(bal.balanceToman)} تومان",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                             SummaryMoneyRow(
                                 label = if (liveBankState.config.isConfigured) "سهم شخصی باقی‌مانده:" else "سهم شخصی (تنظیم نشده):",
                                 amount = liveBankState.personalShareRemaining,
