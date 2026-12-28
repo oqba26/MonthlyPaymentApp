@@ -17,6 +17,7 @@ import com.oqba26.monthlypaymentapp.data.provider.PayamHesabExcludedSummaryResul
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabLatestBalance
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabLatestBalanceResult
+import com.oqba26.monthlypaymentapp.data.provider.PayamHesabPersonalSummaryResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReader
 import com.oqba26.monthlypaymentapp.data.repository.LocalPersonRepository
@@ -69,13 +70,15 @@ data class SharedPostBankLiveState(
     val balanceError: String? = null,
     val excludedNetToman: Double = 0.0,
     val excludedCount: Int = 0,
+    val personalNetFromBankToman: Double = 0.0,
+    val personalFromBankCount: Int = 0,
     val config: MosqueSharedAccountConfig = MosqueSharedAccountConfig(),
     val personalCardExpensesAfterStart: Double = 0.0,
     val todayMosquePosTotal: Double = 0.0,
     val todaySalaryPosTotal: Double = 0.0,
 ) {
     val personalShareRemaining: Double
-        get() = config.personalShareInitial - personalCardExpensesAfterStart
+        get() = config.personalShareInitial + personalNetFromBankToman - personalCardExpensesAfterStart
 
     val todayCombinedPosTotal: Double
         get() = todayMosquePosTotal + todaySalaryPosTotal
@@ -129,6 +132,8 @@ class MosqueExpenseViewModel @Inject constructor(
     private val _latestBalanceError = MutableStateFlow<String?>(null)
     private val _excludedNetToman = MutableStateFlow(0.0)
     private val _excludedCount = MutableStateFlow(0)
+    private val _personalNetFromBankToman = MutableStateFlow(0.0)
+    private val _personalFromBankCount = MutableStateFlow(0)
 
     private val _toastMessage = MutableSharedFlow<String>()
     val toastMessage = _toastMessage.asSharedFlow()
@@ -211,14 +216,20 @@ class MosqueExpenseViewModel @Inject constructor(
     val sharedPostBankLiveState: StateFlow<SharedPostBankLiveState> = combine(
         isMasterDevice,
         combine(_latestPostBankBalance, _latestBalanceStatus, _latestBalanceError) { b, s, e -> Triple(b, s, e) },
-        combine(_excludedNetToman, _excludedCount, settingsRepo.mosqueSharedAccountConfigFlow) { net, cnt, cfg -> Triple(net, cnt, cfg) },
+        combine(
+            combine(_excludedNetToman, _excludedCount) { net, cnt -> net to cnt },
+            combine(_personalNetFromBankToman, _personalFromBankCount) { net, cnt -> net to cnt },
+            settingsRepo.mosqueSharedAccountConfigFlow
+        ) { exPair, perPair, cfg -> Triple(exPair, perPair, cfg) },
         localRepo.getAllExpensesFlow(),
         localRepo.getAllPaymentsFlow(),
     ) { isMaster, balTriple, cfgTriple, expenses, payments ->
         if (!isMaster) return@combine SharedPostBankLiveState()
 
         val (balance, status, error) = balTriple
-        val (excludedNet, excludedCnt, config) = cfgTriple
+        val (exPair, perPair, config) = cfgTriple
+        val (excludedNet, excludedCnt) = exPair
+        val (personalBankNet, personalBankCnt) = perPair
 
         val startAt = config.personalShareStartAt
         val personalCardAfterStart = if (startAt > 0L) {
@@ -252,6 +263,8 @@ class MosqueExpenseViewModel @Inject constructor(
             balanceError = error,
             excludedNetToman = excludedNet,
             excludedCount = excludedCnt,
+            personalNetFromBankToman = personalBankNet,
+            personalFromBankCount = personalBankCnt,
             config = config,
             personalCardExpensesAfterStart = personalCardAfterStart,
             todayMosquePosTotal = mosquePos,
@@ -272,6 +285,8 @@ class MosqueExpenseViewModel @Inject constructor(
                     _latestBalanceError.value = null
                     _excludedNetToman.value = 0.0
                     _excludedCount.value = 0
+                    _personalNetFromBankToman.value = 0.0
+                    _personalFromBankCount.value = 0
                 }
             }
         }
@@ -370,6 +385,18 @@ class MosqueExpenseViewModel @Inject constructor(
                 else -> {
                     _excludedNetToman.value = 0.0
                     _excludedCount.value = 0
+                }
+            }
+
+            // خواندن خالص تراکنش‌های شخصی (علامت‌خورده در پیام‌حساب)
+            when (val perRes = payamHesabReader.readPostBankPersonalSummary()) {
+                is PayamHesabPersonalSummaryResult.Available -> {
+                    _personalNetFromBankToman.value = perRes.summary.netToman
+                    _personalFromBankCount.value = perRes.summary.count
+                }
+                else -> {
+                    _personalNetFromBankToman.value = 0.0
+                    _personalFromBankCount.value = 0
                 }
             }
         }

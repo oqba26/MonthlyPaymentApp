@@ -39,6 +39,23 @@ data class PayamHesabExcludedSummary(
     val count: Int,
 )
 
+data class PayamHesabPersonalSummary(
+    val bankName: String,
+    val incomeRial: Long,
+    val incomeToman: Double,
+    val expenseRial: Long,
+    val netRial: Long,
+    val netToman: Double,
+    val count: Int,
+)
+
+sealed interface PayamHesabPersonalSummaryResult {
+    data class Available(val summary: PayamHesabPersonalSummary) : PayamHesabPersonalSummaryResult
+    data object NotInstalled : PayamHesabPersonalSummaryResult
+    data object PermissionDenied : PayamHesabPersonalSummaryResult
+    data class Error(val message: String) : PayamHesabPersonalSummaryResult
+}
+
 sealed interface PayamHesabLatestBalanceResult {
     data class Available(val balance: PayamHesabLatestBalance) : PayamHesabLatestBalanceResult
     data object NotFound : PayamHesabLatestBalanceResult
@@ -270,6 +287,67 @@ class PayamHesabReader @Inject constructor(
             }
         }
 
+    suspend fun readPostBankPersonalSummary(
+        fromMillis: Long? = null,
+        toMillis: Long? = null,
+    ): PayamHesabPersonalSummaryResult =
+        withContext(Dispatchers.IO) {
+            if (!isProviderAvailable()) {
+                return@withContext PayamHesabPersonalSummaryResult.NotInstalled
+            }
+
+            val builder = PERSONAL_SUMMARY_URI_STRING.toUri().buildUpon()
+                .appendQueryParameter("bankName", POST_BANK_PERSIAN_NAME)
+            if (fromMillis != null && toMillis != null) {
+                builder.appendQueryParameter("from", fromMillis.toString())
+                builder.appendQueryParameter("to", toMillis.toString())
+            }
+            val uri = builder.build()
+
+            try {
+                val cursor = context.contentResolver.query(uri, null, null, null, null)
+                    ?: return@withContext PayamHesabPersonalSummaryResult.Error("پاسخی برای مبالغ شخصی دریافت نشد.")
+
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        return@withContext PayamHesabPersonalSummaryResult.Available(
+                            PayamHesabPersonalSummary(POST_BANK_PERSIAN_NAME, 0L, 0.0, 0L, 0L, 0.0, 0)
+                        )
+                    }
+                    val bankIdx = c.getColumnIndex("bankName")
+                    val incIdx = c.getColumnIndex("incomeSum")
+                    val expIdx = c.getColumnIndex("expenseSum")
+                    val netIdx = c.getColumnIndex("netAmount")
+                    val cntIdx = c.getColumnIndex("count")
+                    val bank = if (bankIdx >= 0) c.getString(bankIdx).orEmpty() else POST_BANK_PERSIAN_NAME
+                    if (bank.isNotBlank() && !bank.contains("پست")) {
+                        return@withContext PayamHesabPersonalSummaryResult.Available(
+                            PayamHesabPersonalSummary(POST_BANK_PERSIAN_NAME, 0L, 0.0, 0L, 0L, 0.0, 0)
+                        )
+                    }
+                    val incomeRial = if (incIdx >= 0) c.getLong(incIdx) else 0L
+                    val netRial = if (netIdx >= 0) c.getLong(netIdx) else 0L
+                    PayamHesabPersonalSummaryResult.Available(
+                        PayamHesabPersonalSummary(
+                            bankName = bank,
+                            incomeRial = incomeRial,
+                            incomeToman = incomeRial / 10.0,
+                            expenseRial = if (expIdx >= 0) c.getLong(expIdx) else 0L,
+                            netRial = netRial,
+                            netToman = netRial / 10.0,
+                            count = if (cntIdx >= 0) c.getInt(cntIdx) else 0,
+                        )
+                    )
+                }
+            } catch (_: SecurityException) {
+                PayamHesabPersonalSummaryResult.PermissionDenied
+            } catch (_: IllegalArgumentException) {
+                PayamHesabPersonalSummaryResult.Error("نسخه فعلی پیام‌حساب از خروجی مبالغ شخصی پشتیبانی نمی‌کند؛ آن را به‌روزرسانی کنید.")
+            } catch (e: Exception) {
+                PayamHesabPersonalSummaryResult.Error(e.message ?: "خطا در خواندن مبالغ شخصی پست‌بانک")
+            }
+        }
+
     private fun isProviderAvailable(): Boolean {
         return try {
             val pm = context.packageManager
@@ -306,6 +384,7 @@ class PayamHesabReader @Inject constructor(
         const val EXPENSES_CONTENT_URI_STRING = "content://$AUTHORITY/expenses"
         const val LATEST_BALANCE_URI_STRING = "content://$AUTHORITY/latest_balance"
         const val EXCLUDED_SUMMARY_URI_STRING = "content://$AUTHORITY/excluded_summary"
+        const val PERSONAL_SUMMARY_URI_STRING = "content://$AUTHORITY/personal_summary"
         const val POST_BANK_PERSIAN_NAME = "پست بانک"
 
         const val SUBTYPE_SHAPARAK = "SHAPARAK_SETTLEMENT"

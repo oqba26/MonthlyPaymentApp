@@ -259,7 +259,7 @@ fun DailyReconciliationDialog(
                                         ReconciliationStatusBadge(
                                             isBalanced = data.isShaparakBalanced,
                                             diff = data.shaparakVsYesterdayPosDiff,
-                                            balancedText = "✅ تراز دقیق",
+                                            balancedText = "تراز دقیق",
                                             positiveDiffHint = "واریز شاپرک بانک بیشتر است",
                                             negativeDiffHint = "کارتخوان دیروز برنامه بیشتر است"
                                         )
@@ -361,10 +361,19 @@ fun DailyReconciliationDialog(
                                         ReconciliationStatusBadge(
                                             isBalanced = data.isCardToCardBalanced,
                                             diff = data.cardToCardBankVsAppDiff,
-                                            balancedText = "✅ تراز دقیق",
+                                            balancedText = "تراز دقیق",
                                             positiveDiffHint = "واریز کارت بانکی بیشتر است",
                                             negativeDiffHint = "ثبت‌شده در برنامه بیشتر است"
                                         )
+
+                                        if (data.todayPersonalBankIncomeCount > 0 || data.todayPersonalBankIncomeTotal > 0.0) {
+                                            Text(
+                                                text = "واریز شخصی امروز (خارج از تراز حقوق/مسجد، ${data.todayPersonalBankIncomeCount.toString().toPersianDigits()} مورد): ${formatNumberAsPersian(data.todayPersonalBankIncomeTotal)} تومان",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF00695C),
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
 
                                         if (data.todayCardToCardBankItems.isNotEmpty()) {
                                             TextButton(
@@ -474,7 +483,7 @@ fun DailyReconciliationDialog(
                                     ReconciliationStatusBadge(
                                         isBalanced = abs(manualDiff) < 0.5,
                                         diff = manualDiff,
-                                        balancedText = "✅ کارتخوان امروز تراز دقیق دارد",
+                                        balancedText = "کارتخوان امروز تراز دقیق دارد",
                                         positiveDiffHint = "جمع دستگاه پوز بیشتر است",
                                         negativeDiffHint = "جمع کارتخوان برنامه بیشتر است"
                                     )
@@ -926,7 +935,7 @@ private fun ReconciliationStatusBadge(
     } else {
         val absDiffText = formatNumberAsPersian(abs(diff))
         val hint = if (diff > 0) positiveDiffHint else negativeDiffHint
-        "⚠️ $absDiffText تومان مغایرت ($hint)"
+        "$absDiffText تومان مغایرت ($hint)"
     }
 
     Surface(

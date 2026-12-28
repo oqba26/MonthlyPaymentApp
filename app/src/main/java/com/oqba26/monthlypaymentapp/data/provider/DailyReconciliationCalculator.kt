@@ -52,7 +52,9 @@ data class DailyBalanceAndReconciliation(
     val todayCardToCardBankTotal: Double = 0.0,
     val todayCardToCardBankItems: List<PayamHesabIncomeRecord> = emptyList(),
     val todayAccountDepositTotal: Double = 0.0,
-    val todayAccountDepositItems: List<PayamHesabIncomeRecord> = emptyList()
+    val todayAccountDepositItems: List<PayamHesabIncomeRecord> = emptyList(),
+    val todayPersonalBankIncomeTotal: Double = 0.0,
+    val todayPersonalBankIncomeCount: Int = 0
 ) {
     /** جمع کل کارتخوان دیروز (حقوق + مسجد روی دستگاه مشترک) */
     val yesterdayCombinedPosTotal: Double
@@ -102,7 +104,9 @@ object DailyReconciliationCalculator {
         providerStatus: BankProviderStatus,
         providerError: String? = null,
         lastSyncedAt: Long? = null,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        todayPersonalBankIncomeTotal: Double = 0.0,
+        todayPersonalBankIncomeCount: Int = 0
     ): DailyBalanceAndReconciliation {
         val (todayStart, todayEnd) = getDayBoundsMillis(nowMillis)
         val (yesterdayStart, yesterdayEnd) = getYesterdayBoundsMillis(nowMillis)
@@ -237,7 +241,9 @@ object DailyReconciliationCalculator {
             todayCardToCardBankTotal = todayCardToCardItems.sumOf { it.amountToman },
             todayCardToCardBankItems = todayCardToCardItems,
             todayAccountDepositTotal = todayAccountDepositItems.sumOf { it.amountToman },
-            todayAccountDepositItems = todayAccountDepositItems
+            todayAccountDepositItems = todayAccountDepositItems,
+            todayPersonalBankIncomeTotal = todayPersonalBankIncomeTotal,
+            todayPersonalBankIncomeCount = todayPersonalBankIncomeCount
         )
     }
 }

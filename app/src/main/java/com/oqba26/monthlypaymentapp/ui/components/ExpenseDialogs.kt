@@ -1155,6 +1155,7 @@ fun SharedBankAccountConfigDialog(
     isAlreadyConfigured: Boolean,
     latestPostBankBalanceToman: Double?,
     excludedNetToman: Double,
+    personalNetFromBankToman: Double = 0.0,
     onConfirm: (personalShare: Double, salaryHeld: Double, resetStartToNow: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1199,7 +1200,7 @@ fun SharedBankAccountConfigDialog(
                     }
 
                     Text(
-                        text = "موجودی کل همیشه مستقیم از آخرین پیامک پست‌بانک در پیام‌حساب خوانده می‌شود. کافی است سهم شخصی فعلی خودتان (و در صورت نیاز حقوق مانده در حساب) را مشخص کنید.",
+                        text = "موجودی کل همیشه مستقیم از آخرین پیامک پست‌بانک در پیام‌حساب خوانده می‌شود. اگر تراکنش‌های شخصی را در پیام‌حساب با برچسب «شخصی» علامت می‌زنید، سهم شخصی اولیه را ۰ بگذارید تا دو بار کسر نشود.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1253,7 +1254,7 @@ fun SharedBankAccountConfigDialog(
                     }
 
                     if (latestPostBankBalanceToman != null) {
-                        val previewMosque = latestPostBankBalanceToman - parsedPersonal - excludedNetToman - parsedSalary
+                        val previewMosque = latestPostBankBalanceToman - (parsedPersonal + personalNetFromBankToman) - excludedNetToman - parsedSalary
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
                             shape = RoundedCornerShape(12.dp),
@@ -1264,6 +1265,9 @@ fun SharedBankAccountConfigDialog(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 ReconRow("آخرین موجودی پست‌بانک:", latestPostBankBalanceToman)
+                                if (personalNetFromBankToman != 0.0) {
+                                    ReconRow("کسر تراکنش‌های شخصی (پیام‌حساب):", personalNetFromBankToman)
+                                }
                                 if (excludedNetToman != 0.0) {
                                     ReconRow("کسر امانی / مساجد دیگر:", excludedNetToman)
                                 }

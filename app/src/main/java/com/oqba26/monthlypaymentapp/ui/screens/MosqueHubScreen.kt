@@ -327,6 +327,7 @@ private fun MosqueExpensesContent(
             isAlreadyConfigured = liveBankState.config.isConfigured,
             latestPostBankBalanceToman = liveBankState.latestBalance?.balanceToman,
             excludedNetToman = liveBankState.excludedNetToman,
+            personalNetFromBankToman = liveBankState.personalNetFromBankToman,
             onConfirm = { personal, salary, resetStart ->
                 expenseViewModel.saveSharedAccountConfig(personal, salary, resetStart)
                 showSharedBankConfig = false
@@ -445,6 +446,13 @@ private fun ExpenseSummaryCard(
                                 amount = liveBankState.personalShareRemaining,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                            if (liveBankState.personalFromBankCount > 0 || liveBankState.personalNetFromBankToman != 0.0) {
+                                SummaryMoneyRow(
+                                    label = "شامل تراکنش شخصی در پیام‌حساب (${liveBankState.personalFromBankCount.toString().toPersianDigits()} مورد):",
+                                    amount = liveBankState.personalNetFromBankToman,
+                                    color = Color(0xFF00695C),
+                                )
+                            }
                             if (liveBankState.excludedCount > 0 || liveBankState.excludedNetToman != 0.0) {
                                 SummaryMoneyRow(
                                     label = "امانی / مساجد دیگر (${liveBankState.excludedCount.toString().toPersianDigits()} مورد):",

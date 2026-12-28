@@ -16,6 +16,7 @@ import com.oqba26.monthlypaymentapp.data.provider.CycleReportCalculator
 import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
 import com.oqba26.monthlypaymentapp.data.provider.DailyReconciliationCalculator
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
+import com.oqba26.monthlypaymentapp.data.provider.PayamHesabPersonalSummaryResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReader
 import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
@@ -147,21 +148,26 @@ class PersonViewModel @Inject constructor(
     private val _bankProviderStatus = MutableStateFlow(BankProviderStatus.IDLE)
     private val _bankProviderError = MutableStateFlow<String?>(null)
     private val _bankLastSyncedAt = MutableStateFlow<Long?>(null)
+    private val _todayPersonalBankIncome = MutableStateFlow(0.0 to 0)
 
     val dailyReconciliation: StateFlow<DailyBalanceAndReconciliation> = combine(
         localPersonRepository.getAllPersonsFlow(),
         localPersonRepository.getAllPaymentsFlow(),
         _bankIncomes,
         _bankProviderStatus,
-        combine(_bankProviderError, _bankLastSyncedAt) { err, syncedAt -> err to syncedAt }
-    ) { persons, payments, bankIncomes, status, errorAndTime ->
+        combine(_bankProviderError, _bankLastSyncedAt, _todayPersonalBankIncome) { err, syncedAt, personal ->
+            Triple(err, syncedAt, personal)
+        }
+    ) { persons, payments, bankIncomes, status, meta ->
         DailyReconciliationCalculator.calculate(
             persons = persons,
             payments = payments,
             bankIncomes = bankIncomes,
             providerStatus = status,
-            providerError = errorAndTime.first,
-            lastSyncedAt = errorAndTime.second
+            providerError = meta.first,
+            lastSyncedAt = meta.second,
+            todayPersonalBankIncomeTotal = meta.third.first,
+            todayPersonalBankIncomeCount = meta.third.second
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DailyBalanceAndReconciliation())
 
@@ -636,6 +642,14 @@ class PersonViewModel @Inject constructor(
                     _bankIncomes.value = emptyList()
                     _bankProviderStatus.value = BankProviderStatus.ERROR
                     _bankProviderError.value = result.message
+                }
+            }
+            when (val pRes = payamHesabReader.readPostBankPersonalSummary(todayStart, todayEnd)) {
+                is PayamHesabPersonalSummaryResult.Available -> {
+                    _todayPersonalBankIncome.value = pRes.summary.incomeToman to pRes.summary.count
+                }
+                else -> {
+                    _todayPersonalBankIncome.value = 0.0 to 0
                 }
             }
         }
