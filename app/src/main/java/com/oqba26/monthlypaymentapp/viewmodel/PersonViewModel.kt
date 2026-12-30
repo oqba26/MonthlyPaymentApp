@@ -745,7 +745,8 @@ class PersonViewModel @Inject constructor(
                         amount = event.amount,
                         description = event.description,
                         paymentMethod = event.paymentMethod,
-                        receiptAttachment = event.receiptAttachment
+                        receiptAttachment = event.receiptAttachment,
+                        paymentTimestamp = event.paymentTimestamp
                     ).copy(category = category)
                     localPersonRepository.insertPaymentLocally(record)
                 }
@@ -821,7 +822,8 @@ class PersonViewModel @Inject constructor(
                         amount = event.amount,
                         description = event.description,
                         paymentMethod = event.paymentMethod,
-                        receiptAttachment = event.receiptAttachment
+                        receiptAttachment = event.receiptAttachment,
+                        paymentTimestamp = event.paymentTimestamp
                     ).copy(category = category)
                     localPersonRepository.insertPaymentLocally(record)
                 }
@@ -831,7 +833,9 @@ class PersonViewModel @Inject constructor(
                         _toastMessage.emit("مبلغ پرداخت باید بیشتر از صفر باشد.")
                         return@launch
                     }
-                    val preservedCreatedAt = event.payment.createdAt?.takeIf { it > 0L } ?: event.payment.timestamp
+                    val preservedCreatedAt = event.paymentTimestamp?.takeIf { it > 0L }
+                        ?: event.payment.createdAt?.takeIf { it > 0L }
+                        ?: event.payment.timestamp
                     val receiptFields = event.receiptAttachment?.toPaymentFields(event.payment)
                     val permanentPath = receiptFields?.localImagePath?.let { path ->
                         ReceiptImageHelper.copyToPermanentReceiptFile(appContext, path, event.payment.id) ?: path
@@ -1180,9 +1184,11 @@ class PersonViewModel @Inject constructor(
         amount: Double,
         description: String,
         paymentMethod: String = PaymentMethod.POS.code,
-        receiptAttachment: ReceiptAttachment? = null
+        receiptAttachment: ReceiptAttachment? = null,
+        paymentTimestamp: Long? = null
     ): PaymentRecord {
         val now = System.currentTimeMillis()
+        val effectivePaymentTime = paymentTimestamp?.takeIf { it > 0L } ?: now
         val id = java.util.UUID.randomUUID().toString()
         val receiptFields = receiptAttachment?.toPaymentFields()
         val permanentPath = receiptFields?.localImagePath?.let { path ->
@@ -1194,8 +1200,8 @@ class PersonViewModel @Inject constructor(
             amount = amount,
             shamsiYear = year,
             shamsiMonth = month,
-            timestamp = now,
-            createdAt = now,
+            timestamp = effectivePaymentTime,
+            createdAt = effectivePaymentTime,
             description = description,
             paymentMethod = paymentMethod,
             receiptRrn = receiptFields?.receiptRrn,

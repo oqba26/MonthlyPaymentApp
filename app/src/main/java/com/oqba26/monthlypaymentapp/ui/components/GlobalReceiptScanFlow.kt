@@ -686,7 +686,8 @@ fun GlobalReceiptScanDialog(
                     ).second
                 }
                 val monthName = getPersianMonthName(targetMonth)
-                val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
+                val initialTimestamp = remember(person.id) { System.currentTimeMillis() }
+                val currentDateTime = formatTimestampToPersianDateTime(initialTimestamp)
                 val isCurrentMonth = targetMonth == currentMonth
                 val initialDesc = when {
                     isMosque -> "پرداخت کمک به مسجد در تاریخ $currentDateTime ثبت شد."
@@ -708,9 +709,10 @@ fun GlobalReceiptScanDialog(
                     defaultAmount = targetAmount,
                     commitmentAmount = if (isMosque) 0.0 else targetAmount,
                     initialDescription = initialDesc,
+                    initialTimestampMillis = initialTimestamp,
                     initialReceiptScanState = current.scanState,
                     onScanReceipt = { file -> viewModel.scanReceipt(file) },
-                    onConfirm = { amount, description, paymentMethod, receiptAttachment ->
+                    onConfirm = { amount, description, paymentMethod, receiptAttachment, paymentTimestamp ->
                         viewModel.onEvent(
                             PersonScreenEvent.AddQuickPayment(
                                 personId = person.id,
@@ -718,6 +720,7 @@ fun GlobalReceiptScanDialog(
                                 description = description,
                                 paymentMethod = paymentMethod,
                                 receiptAttachment = receiptAttachment,
+                                paymentTimestamp = paymentTimestamp,
                             )
                         )
                         Toast.makeText(

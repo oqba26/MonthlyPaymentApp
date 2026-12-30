@@ -185,8 +185,17 @@ fun PersonDetailScreen(
             commitmentAmount = commitmentForThisRecord,
             onScanReceipt = { file -> viewModel.scanReceipt(file, excludePaymentId = payment.id) },
             onDownloadReceiptImage = { id, fileName, target -> viewModel.downloadReceiptImage(id, fileName, target) },
-            onConfirm = { amount, desc, paymentMethod, receiptAttachment ->
-                viewModel.onEvent(PersonScreenEvent.UpdatePayment(payment, amount, desc, paymentMethod, receiptAttachment))
+            onConfirm = { amount, desc, paymentMethod, receiptAttachment, paymentTimestamp ->
+                viewModel.onEvent(
+                    PersonScreenEvent.UpdatePayment(
+                        payment = payment,
+                        newAmount = amount,
+                        newDescription = desc,
+                        newPaymentMethod = paymentMethod,
+                        receiptAttachment = receiptAttachment,
+                        paymentTimestamp = paymentTimestamp
+                    )
+                )
                 editingPayment = null
             },
             onDelete = {
@@ -205,7 +214,8 @@ fun PersonDetailScreen(
     // دیالوگ افزودن / تکمیل پرداخت
     addingPaymentMonth?.let { month ->
         val monthName = getPersianMonthName(month)
-        val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
+        val initialTimestamp = remember(month, detailState.selectedYear) { System.currentTimeMillis() }
+        val currentDateTime = formatTimestampToPersianDateTime(initialTimestamp)
         val monthModel = detailState.monthStates.find { it.month == month }
         val monthCommitment = monthModel?.commitmentAmount?.takeIf { it > 0.0 } ?: personCommitment
         val isPartial = !isMosque && !isAnonymousPerson && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
@@ -226,8 +236,9 @@ fun PersonDetailScreen(
             defaultAmount = targetAmount,
             commitmentAmount = targetCommitment,
             initialDescription = initialDesc,
+            initialTimestampMillis = initialTimestamp,
             onScanReceipt = { file -> viewModel.scanReceipt(file) },
-            onConfirm = { amount, description, paymentMethod, receiptAttachment ->
+            onConfirm = { amount, description, paymentMethod, receiptAttachment, paymentTimestamp ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddPaymentForMonth(
                         personId = personId,
@@ -236,7 +247,8 @@ fun PersonDetailScreen(
                         amount = amount,
                         description = description,
                         paymentMethod = paymentMethod,
-                        receiptAttachment = receiptAttachment
+                        receiptAttachment = receiptAttachment,
+                        paymentTimestamp = paymentTimestamp
                     )
                 )
                 addingPaymentMonth = null

@@ -310,7 +310,8 @@ fun PersonScreen(
         }
 
         val monthName = getPersianMonthName(targetMonth)
-        val currentDateTime = formatTimestampToPersianDateTime(System.currentTimeMillis())
+        val initialTimestamp = remember(person.id) { System.currentTimeMillis() }
+        val currentDateTime = formatTimestampToPersianDateTime(initialTimestamp)
         
         val isCurrentMonth = targetMonth == currentMonth
         val initialDesc = if (isMosque) {
@@ -341,15 +342,17 @@ fun PersonScreen(
             defaultAmount = targetAmount,
             commitmentAmount = if (isMosque) 0.0 else targetAmount,
             initialDescription = effectiveInitialDesc,
+            initialTimestampMillis = initialTimestamp,
             onScanReceipt = { file -> viewModel.scanReceipt(file) },
-            onConfirm = { amount, description, paymentMethod, receiptAttachment ->
+            onConfirm = { amount, description, paymentMethod, receiptAttachment, paymentTimestamp ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddQuickPayment(
                         personId = person.id,
                         amount = amount,
                         description = description,
                         paymentMethod = paymentMethod,
-                        receiptAttachment = receiptAttachment
+                        receiptAttachment = receiptAttachment,
+                        paymentTimestamp = paymentTimestamp
                     )
                 )
                 viewModel.onDismissPaymentDialog()

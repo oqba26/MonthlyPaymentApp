@@ -61,6 +61,7 @@ import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.ReceiptAttachment
 import com.oqba26.monthlypaymentapp.data.model.ReceiptOcrResponse
 import com.oqba26.monthlypaymentapp.data.provider.PaymentCommitmentHelper
+import com.oqba26.monthlypaymentapp.ui.components.PaymentDateTimeField
 import com.oqba26.monthlypaymentapp.ui.components.ReceiptDetailsBannerForExistingPayment
 import com.oqba26.monthlypaymentapp.ui.components.ReceiptScanUiState
 import com.oqba26.monthlypaymentapp.ui.components.ReceiptScannerSection
@@ -71,6 +72,8 @@ import com.oqba26.monthlypaymentapp.utils.PersianNumberVisualTransformation
 import com.oqba26.monthlypaymentapp.utils.YearMonthPeriod
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
 import com.oqba26.monthlypaymentapp.utils.getPersianMonthName
+import com.oqba26.monthlypaymentapp.utils.normalizeEpochMillis
+import com.oqba26.monthlypaymentapp.utils.replaceDateTimeInDescription
 import com.oqba26.monthlypaymentapp.utils.toPersianDigits
 
 enum class PaymentAdjustmentMode {
@@ -333,7 +336,7 @@ fun EditPaymentDialog(
     commitmentAmount: Double = 0.0,
     onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
     onDownloadReceiptImage: (suspend (paymentId: String, serverFileName: String, target: File) -> Result<File>)? = null,
-    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
+    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?, paymentTimestamp: Long) -> Unit,
     onDelete: () -> Unit,
     onShare: (PaymentRecord) -> Unit,
     onDismiss: () -> Unit
@@ -353,10 +356,16 @@ fun EditPaymentDialog(
         else -> ""
     }
 
+    val initialPaymentTimestamp = remember(paymentRecord.id) {
+        val raw = paymentRecord.createdAt?.takeIf { it > 0L } ?: paymentRecord.timestamp
+        normalizeEpochMillis(raw).takeIf { it > 0L } ?: System.currentTimeMillis()
+    }
+
     var amountText by remember { mutableStateOf(initialBase) }
     var adjustmentMode by remember { mutableStateOf(initialMode) }
     var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(paymentRecord.description ?: "") }
+    var selectedPaymentTimestamp by remember(paymentRecord.id) { mutableStateOf(initialPaymentTimestamp) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.fromCode(paymentRecord.paymentMethod)) }
     var receiptScanState by remember { mutableStateOf(ReceiptScanUiState()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -516,6 +525,14 @@ fun EditPaymentDialog(
                             )
                         }
 
+                        PaymentDateTimeField(
+                            timestampMillis = selectedPaymentTimestamp,
+                            onTimestampChange = { newTs ->
+                                selectedPaymentTimestamp = newTs
+                                description = replaceDateTimeInDescription(description, newTs)
+                            }
+                        )
+
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
@@ -531,7 +548,8 @@ fun EditPaymentDialog(
                                     paymentRecord.copy(
                                         amount = amountForReceipt,
                                         description = descForReceipt,
-                                        paymentMethod = selectedMethod.code
+                                        paymentMethod = selectedMethod.code,
+                                        createdAt = selectedPaymentTimestamp
                                     )
                                 )
                             },
@@ -573,7 +591,7 @@ fun EditPaymentDialog(
                                     val attachment = if (selectedMethod == PaymentMethod.POS) {
                                         receiptScanState.toAttachment(receiptValidation)
                                     } else null
-                                    onConfirm(amount, finalDesc, selectedMethod.code, attachment)
+                                    onConfirm(amount, finalDesc, selectedMethod.code, attachment, selectedPaymentTimestamp)
                                 }
                             },
                             enabled = !isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError && !receiptScanState.isScanning,
@@ -676,9 +694,10 @@ fun AddPaymentDialog(
     defaultAmount: Double,
     commitmentAmount: Double = defaultAmount,
     initialDescription: String = "",
+    initialTimestampMillis: Long = remember { System.currentTimeMillis() },
     initialReceiptScanState: ReceiptScanUiState = ReceiptScanUiState(),
     onScanReceipt: (suspend (File) -> Result<ReceiptOcrResponse>)? = null,
-    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?) -> Unit,
+    onConfirm: (amount: Double, description: String, paymentMethod: String, receiptAttachment: ReceiptAttachment?, paymentTimestamp: Long) -> Unit,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
@@ -701,6 +720,7 @@ fun AddPaymentDialog(
     var adjustmentMode by remember { mutableStateOf(initialMode) }
     var adjustmentText by remember { mutableStateOf(initialAdjustment) }
     var description by remember { mutableStateOf(initialDescription) }
+    var selectedPaymentTimestamp by remember { mutableStateOf(initialTimestampMillis) }
     var selectedMethod by remember { mutableStateOf(PaymentMethod.POS) }
     var receiptScanState by remember { mutableStateOf(initialReceiptScanState) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -856,6 +876,14 @@ fun AddPaymentDialog(
                             )
                         }
 
+                        PaymentDateTimeField(
+                            timestampMillis = selectedPaymentTimestamp,
+                            onTimestampChange = { newTs ->
+                                selectedPaymentTimestamp = newTs
+                                description = replaceDateTimeInDescription(description, newTs)
+                            }
+                        )
+
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
@@ -880,7 +908,7 @@ fun AddPaymentDialog(
                                     val attachment = if (selectedMethod == PaymentMethod.POS) {
                                         receiptScanState.toAttachment(receiptValidation)
                                     } else null
-                                    onConfirm(amountAsDouble, finalDesc, selectedMethod.code, attachment)
+                                    onConfirm(amountAsDouble, finalDesc, selectedMethod.code, attachment, selectedPaymentTimestamp)
                                 }
                             },
                             enabled = !isSubmitting && totalAmount > 0.0 && !receiptValidation.hasBlockingError && !receiptScanState.isScanning

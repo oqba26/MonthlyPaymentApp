@@ -2,7 +2,7 @@
 
 package com.oqba26.monthlypaymentapp.utils
 
-import android.icu.text.SimpleDateFormat
+import java.text.SimpleDateFormat
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import saman.zamani.persiandate.PersianDate
@@ -140,6 +140,45 @@ fun formatTimestampToPersianDateTime(timestamp: Long): String {
     val date = formatTimestampToPersianDate(timestamp)
     val time = formatTimestampToPersianTime(timestamp)
     return "$date، ساعت $time"
+}
+
+private val persianDateTimeInDescriptionRegex = Regex(
+    """[\u06F0-\u06F9\u0660-\u06690-9]{4}/[\u06F0-\u06F9\u0660-\u06690-9]{1,2}/[\u06F0-\u06F9\u0660-\u06690-9]{1,2}\s*[،,]?\s*ساعت\s*[\u06F0-\u06F9\u0660-\u06690-9]{1,2}:[\u06F0-\u06F9\u0660-\u06690-9]{2}"""
+)
+
+fun getShamsiMonthLength(year: Int, month: Int): Int {
+    val safeMonth = month.coerceIn(1, 12)
+    return PersianDate().getMonthDays(year, safeMonth)
+}
+
+fun shamsiDateTimeToEpochMillis(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int = 0
+): Long {
+    val safeMonth = month.coerceIn(1, 12)
+    val maxDay = getShamsiMonthLength(year, safeMonth)
+    val safeDay = day.coerceIn(1, maxDay)
+    val safeHour = hour.coerceIn(0, 23)
+    val safeMinute = minute.coerceIn(0, 59)
+    val safeSecond = second.coerceIn(0, 59)
+    return PersianDate()
+        .initJalaliDate(year, safeMonth, safeDay, safeHour, safeMinute, safeSecond)
+        .toDate()
+        .time
+}
+
+fun replaceDateTimeInDescription(description: String, newTimestampMillis: Long): String {
+    if (description.isBlank()) return description
+    val formatted = formatTimestampToPersianDateTime(newTimestampMillis)
+    return if (persianDateTimeInDescriptionRegex.containsMatchIn(description)) {
+        persianDateTimeInDescriptionRegex.replaceFirst(description, formatted)
+    } else {
+        description
+    }
 }
 
 data class CollectionCycleKey(

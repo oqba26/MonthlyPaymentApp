@@ -136,7 +136,8 @@ sealed class PersonScreenEvent {
         val amount: Double,
         val description: String,
         val paymentMethod: String = PaymentMethod.POS.code,
-        val receiptAttachment: ReceiptAttachment? = null
+        val receiptAttachment: ReceiptAttachment? = null,
+        val paymentTimestamp: Long? = null
     ) : PersonScreenEvent()
 
     data class SelectPerson(val personId: String) : PersonScreenEvent()
@@ -148,7 +149,8 @@ sealed class PersonScreenEvent {
         val amount: Double,
         val description: String,
         val paymentMethod: String = PaymentMethod.POS.code,
-        val receiptAttachment: ReceiptAttachment? = null
+        val receiptAttachment: ReceiptAttachment? = null,
+        val paymentTimestamp: Long? = null
     ) : PersonScreenEvent()
 
     data class UpdatePayment(
@@ -156,7 +158,8 @@ sealed class PersonScreenEvent {
         val newAmount: Double,
         val newDescription: String,
         val newPaymentMethod: String = payment.paymentMethod,
-        val receiptAttachment: ReceiptAttachment? = null
+        val receiptAttachment: ReceiptAttachment? = null,
+        val paymentTimestamp: Long? = null
     ) : PersonScreenEvent()
 
     data class DeletePayment(val payment: PaymentRecord) : PersonScreenEvent()
