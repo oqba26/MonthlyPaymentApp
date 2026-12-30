@@ -15,6 +15,7 @@ import com.oqba26.monthlypaymentapp.data.provider.BankProviderStatus
 import com.oqba26.monthlypaymentapp.data.provider.CycleReportCalculator
 import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
 import com.oqba26.monthlypaymentapp.data.provider.DailyReconciliationCalculator
+import com.oqba26.monthlypaymentapp.data.provider.ReceiptBatchAttachHelper
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabIncomeRecord
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabPersonalSummaryResult
 import com.oqba26.monthlypaymentapp.data.provider.PayamHesabReadResult
@@ -278,7 +279,12 @@ class PersonViewModel @Inject constructor(
                             )
                         }
                         .sortedByDescending { it.lastTimestamp }
-                    PersonDetailUiState(person, year, monthStates, knownCards)
+                    val unverifiedPosPayments = ReceiptBatchAttachHelper.findUnverifiedPosPayments(
+                        payments = allPayments,
+                        personId = personId,
+                        category = personCategory,
+                    )
+                    PersonDetailUiState(person, year, monthStates, knownCards, unverifiedPosPayments)
                 }
             }
         }
@@ -864,6 +870,40 @@ class PersonViewModel @Inject constructor(
                     _toastMessage.emit("پرداخت با موفقیت حذف شد")
                 }
 
+                is PersonScreenEvent.AttachReceiptToPayments -> {
+                    val targets = event.payments.distinctBy { it.id }
+                    if (targets.isEmpty()) {
+                        _toastMessage.emit("هیچ پرداختی انتخاب نشده است.")
+                        return@launch
+                    }
+                    val sourceTempPath = event.receiptAttachment.localImagePath
+                    val now = System.currentTimeMillis()
+                    targets.forEach { payment ->
+                        val receiptFields = event.receiptAttachment.toPaymentFields(payment)
+                        val permanentPath = sourceTempPath?.let { path ->
+                            ReceiptImageHelper.copyToPermanentReceiptFile(appContext, path, payment.id) ?: path
+                        } ?: payment.localReceiptImagePath
+                        val updatedRecord = payment.copy(
+                            createdAt = payment.createdAt?.takeIf { it > 0L } ?: payment.timestamp,
+                            timestamp = now,
+                            receiptRrn = receiptFields.receiptRrn ?: payment.receiptRrn,
+                            receiptTrace = receiptFields.receiptTrace ?: payment.receiptTrace,
+                            receiptDateTime = receiptFields.receiptDateTime ?: payment.receiptDateTime,
+                            receiptCard = receiptFields.receiptCard ?: payment.receiptCard,
+                            receiptAmountRial = receiptFields.receiptAmountRial ?: payment.receiptAmountRial,
+                            receiptTerminalId = receiptFields.receiptTerminalId ?: payment.receiptTerminalId,
+                            receiptVerified = receiptFields.receiptVerified || payment.receiptVerified,
+                            receiptImage = if (sourceTempPath != null) null else payment.receiptImage,
+                            localReceiptImagePath = permanentPath
+                        )
+                        localPersonRepository.insertPaymentLocally(updatedRecord)
+                    }
+                    if (!sourceTempPath.isNullOrBlank()) {
+                        ReceiptImageHelper.deleteTempScanSafely(sourceTempPath)
+                    }
+                    _toastMessage.emit("رسید به ${targets.size.toString().toPersianDigits()} پرداخت با موفقیت پیوست شد.")
+                }
+
                 is PersonScreenEvent.ToggleSelection -> {
                     _selectedIds.update { current ->
                         if (current.contains(event.personId)) {
@@ -1113,19 +1153,32 @@ class PersonViewModel @Inject constructor(
     suspend fun scanReceipt(
         imageFile: File,
         excludePaymentId: String? = null,
+        excludePaymentIds: Set<String> = emptySet(),
     ): Result<ReceiptOcrResponse> {
         val result = networkRepository.scanReceipt(imageFile)
         val resp = result.getOrNull() ?: return result
         val rrn = resp.receipt?.rrn?.takeIf { it.isNotBlank() && resp.receipt.rrnValid } ?: return result
+        val allExcluded = if (excludePaymentId != null) excludePaymentIds + excludePaymentId else excludePaymentIds
         val localMatches = localPersonRepository.getPaymentsByReceiptRrn(rrn)
-            .filter { excludePaymentId == null || it.id != excludePaymentId }
+            .filter { it.id !in allExcluded }
         val serverMatches = resp.duplicateRecords
-            .filter { excludePaymentId == null || it.id != excludePaymentId }
+            .filter { it.id == null || it.id !in allExcluded }
+        val mergedDuplicates = (serverMatches + localMatches.map { p ->
+            com.oqba26.monthlypaymentapp.data.model.DuplicateReceiptRecord(
+                id = p.id,
+                personId = p.personId,
+                amount = p.amount,
+                shamsiYear = p.shamsiYear,
+                shamsiMonth = p.shamsiMonth,
+                receiptDateTime = p.receiptDateTime,
+            )
+        }).distinctBy { it.id ?: "${it.personId}-${it.shamsiYear}-${it.shamsiMonth}-${it.amount}" }
         val hasDuplicate = localMatches.isNotEmpty() || serverMatches.isNotEmpty()
         return Result.success(
             resp.copy(
                 isDuplicate = hasDuplicate,
                 duplicateCount = maxOf(serverMatches.size, localMatches.size),
+                duplicateRecords = mergedDuplicates,
                 warnings = if (localMatches.isNotEmpty() && !resp.isDuplicate) {
                     listOf("این شماره مرجع قبلاً روی این گوشی ثبت شده است (احتمال ثبت تکراری).") + resp.warnings
                 } else {

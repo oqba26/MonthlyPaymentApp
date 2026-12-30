@@ -68,7 +68,8 @@ data class PersonDetailUiState(
     val person: Person? = null,
     val selectedYear: Int = 0,
     val monthStates: List<MonthUiModel> = emptyList(),
-    val knownCards: List<PersonKnownCard> = emptyList()
+    val knownCards: List<PersonKnownCard> = emptyList(),
+    val unverifiedPosPayments: List<PaymentRecord> = emptyList()
 )
 
 data class MonthUiModel(
@@ -163,6 +164,10 @@ sealed class PersonScreenEvent {
     ) : PersonScreenEvent()
 
     data class DeletePayment(val payment: PaymentRecord) : PersonScreenEvent()
+    data class AttachReceiptToPayments(
+        val payments: List<PaymentRecord>,
+        val receiptAttachment: ReceiptAttachment
+    ) : PersonScreenEvent()
     data class AddBulkPayments(
         val personId: String,
         val months: List<Int>,

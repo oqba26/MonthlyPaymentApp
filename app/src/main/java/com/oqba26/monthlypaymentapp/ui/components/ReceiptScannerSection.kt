@@ -144,13 +144,15 @@ fun ReceiptScannerSection(
     onScanFile: suspend (File) -> Result<ReceiptOcrResponse>,
     onApplyReceiptAmount: ((Double) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    title: String = "اسکن رسید کارتخوان (اختیاری - ضدخطا)",
+    customValidation: ReceiptValidationSummary? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var showPreview by remember { mutableStateOf(false) }
 
-    val validation = remember(scanState, enteredTotalToman) {
+    val validation = customValidation ?: remember(scanState, enteredTotalToman) {
         evaluateReceiptValidation(scanState, enteredTotalToman)
     }
 
@@ -244,7 +246,7 @@ fun ReceiptScannerSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "اسکن رسید کارتخوان (اختیاری - ضدخطا)",
+                    text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )

@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreditCard
@@ -59,7 +61,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.provider.CardPersonMatch
+import com.oqba26.monthlypaymentapp.data.provider.ReceiptBatchAttachHelper
 import com.oqba26.monthlypaymentapp.data.provider.ReceiptCardMatcher
 import com.oqba26.monthlypaymentapp.ui.screens.AddPaymentDialog
 import com.oqba26.monthlypaymentapp.ui.screens.BulkPaymentDialog
@@ -90,6 +94,17 @@ private sealed interface GlobalScanStep {
         val scanState: ReceiptScanUiState,
         val matches: List<CardPersonMatch>,
         val showAllPersons: Boolean,
+    ) : GlobalScanStep
+    data class ChooseAction(
+        val scanState: ReceiptScanUiState,
+        val person: PersonUiModel,
+        val unverifiedPayments: List<PaymentRecord>,
+        val suggestedIds: Set<String>,
+    ) : GlobalScanStep
+    data class AttachExisting(
+        val scanState: ReceiptScanUiState,
+        val person: PersonUiModel,
+        val unverifiedPayments: List<PaymentRecord>,
     ) : GlobalScanStep
     data class ConfirmPayment(
         val scanState: ReceiptScanUiState,
@@ -123,7 +138,7 @@ fun GlobalReceiptScanDialog(
         onDismiss()
     }
 
-    fun openPaymentForPerson(person: PersonUiModel, scanState: ReceiptScanUiState) {
+    fun proceedToNewPayment(person: PersonUiModel, scanState: ReceiptScanUiState) {
         val receiptToman = scanState.response?.receipt?.amountToman?.toDouble()
         val openBulk = ReceiptCardMatcher.shouldOpenBulkDialog(
             person = person,
@@ -143,6 +158,28 @@ fun GlobalReceiptScanDialog(
             person = person,
             openBulk = openBulk,
         )
+    }
+
+    fun openPaymentForPerson(person: PersonUiModel, scanState: ReceiptScanUiState) {
+        val unverified = ReceiptBatchAttachHelper.findUnverifiedPosPayments(
+            payments = uiState.payments,
+            personId = person.id,
+            category = category,
+        )
+        if (unverified.isNotEmpty()) {
+            val suggested = ReceiptBatchAttachHelper.findSuggestedSelection(
+                candidates = unverified,
+                receiptAmountToman = scanState.response?.receipt?.amountToman?.toDouble(),
+            )
+            step = GlobalScanStep.ChooseAction(
+                scanState = scanState,
+                person = person,
+                unverifiedPayments = unverified,
+                suggestedIds = suggested,
+            )
+        } else {
+            proceedToNewPayment(person, scanState)
+        }
     }
 
     fun processImageUri(uri: Uri) {
@@ -636,6 +673,166 @@ fun GlobalReceiptScanDialog(
                     }
                 }
             }
+        }
+
+        is GlobalScanStep.ChooseAction -> {
+            val person = current.person
+            val matchedPayments = current.unverifiedPayments.filter { it.id in current.suggestedIds }
+            Dialog(onDismissRequest = { dismissAndCleanup() }) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "انتخاب نوع عملیات",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = person.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { dismissAndCleanup() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "بستن")
+                                }
+                            }
+
+                            GlobalReceiptSummaryCard(current.scanState)
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (matchedPayments.isNotEmpty()) {
+                                    Color(0xFFE8F5E9)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (matchedPayments.isNotEmpty()) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        step = GlobalScanStep.AttachExisting(
+                                            scanState = current.scanState,
+                                            person = person,
+                                            unverifiedPayments = current.unverifiedPayments,
+                                        )
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                                        contentDescription = null,
+                                        tint = if (matchedPayments.isNotEmpty()) Color(0xFF1B5E20) else MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "پیوست به پرداخت‌های قبلی بدون رسید",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (matchedPayments.isNotEmpty()) Color(0xFF1B5E20) else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        val sub = if (matchedPayments.isNotEmpty()) {
+                                            "تطابق مبلغ با ${matchedPayments.size.toString().toPersianDigits()} پرداخت (${formatNumberAsPersian(matchedPayments.sumOf { it.amount })} تومان)"
+                                        } else {
+                                            "${current.unverifiedPayments.size.toString().toPersianDigits()} پرداخت کارتخوان بدون رسید"
+                                        }
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (matchedPayments.isNotEmpty()) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        proceedToNewPayment(person, current.scanState)
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "ثبت پرداخت جدید",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "ثبت این رسید برای ماه‌های پرداخت‌نشده یا جدید",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { dismissAndCleanup() },
+                                modifier = Modifier.align(Alignment.End),
+                            ) {
+                                Text("انصراف")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is GlobalScanStep.AttachExisting -> {
+            AttachReceiptToPaymentsDialog(
+                personName = current.person.name,
+                candidatePayments = current.unverifiedPayments,
+                allPaymentsForDuplicateCheck = uiState.payments,
+                initialScanState = current.scanState,
+                cleanupTempOnDismiss = false,
+                onScanFile = { file, excludeIds ->
+                    viewModel.scanReceipt(file, excludePaymentIds = excludeIds)
+                },
+                onConfirm = { payments, attachment ->
+                    viewModel.onEvent(
+                        PersonScreenEvent.AttachReceiptToPayments(
+                            payments = payments,
+                            receiptAttachment = attachment,
+                        )
+                    )
+                    activeTempImagePath = null
+                    onDismiss()
+                },
+                onDismiss = { dismissAndCleanup() },
+            )
         }
 
         is GlobalScanStep.ConfirmPayment -> {

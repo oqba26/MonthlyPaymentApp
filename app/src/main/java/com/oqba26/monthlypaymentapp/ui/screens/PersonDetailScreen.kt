@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CreditCard
@@ -71,6 +72,7 @@ import com.oqba26.monthlypaymentapp.viewmodel.ContactViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
+import com.oqba26.monthlypaymentapp.ui.components.AttachReceiptToPaymentsDialog
 import com.oqba26.monthlypaymentapp.utils.PersianDigitsTransformation
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
 import com.oqba26.monthlypaymentapp.utils.formatTimestampToPersianDateTime
@@ -105,6 +107,7 @@ fun PersonDetailScreen(
     var addingPaymentMonth by remember { mutableStateOf<Int?>(null) }
     var editingPerson by remember { mutableStateOf(value = false) }
     var cardToUnlink by remember { mutableStateOf<PersonKnownCard?>(null) }
+    var showAttachReceiptDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         val displayName = detailState.person?.let { p ->
@@ -131,6 +134,13 @@ fun PersonDetailScreen(
                 KnownCardsBanner(
                     cards = detailState.knownCards,
                     onUnlinkClick = { cardToUnlink = it }
+                )
+            }
+
+            if (detailState.unverifiedPosPayments.isNotEmpty()) {
+                UnverifiedPosBanner(
+                    count = detailState.unverifiedPosPayments.size,
+                    onAttachClick = { showAttachReceiptDialog = true }
                 )
             }
 
@@ -282,6 +292,28 @@ fun PersonDetailScreen(
         )
     }
 
+    if (showAttachReceiptDialog && detailState.person != null) {
+        val uiState by viewModel.uiState.collectAsState()
+        AttachReceiptToPaymentsDialog(
+            personName = detailState.person!!.name,
+            candidatePayments = detailState.unverifiedPosPayments,
+            allPaymentsForDuplicateCheck = uiState.payments,
+            onScanFile = { file, excludeIds ->
+                viewModel.scanReceipt(file, excludePaymentIds = excludeIds)
+            },
+            onConfirm = { payments, attachment ->
+                viewModel.onEvent(
+                    PersonScreenEvent.AttachReceiptToPayments(
+                        payments = payments,
+                        receiptAttachment = attachment,
+                    )
+                )
+                showAttachReceiptDialog = false
+            },
+            onDismiss = { showAttachReceiptDialog = false },
+        )
+    }
+
     cardToUnlink?.let { card ->
         Dialog(onDismissRequest = { cardToUnlink = null }) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -325,6 +357,57 @@ fun PersonDetailScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnverifiedPosBanner(
+    count: Int,
+    onAttachClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFFFFF3E0),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                    contentDescription = null,
+                    tint = Color(0xFFE65100),
+                )
+                Text(
+                    text = "${count.toString().toPersianDigits()} پرداخت کارتخوان بدون رسید تأییدشده",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFBF360C),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+                onClick = onAttachClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFE65100),
+                    contentColor = Color.White,
+                ),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("پیوست رسید", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -855,24 +938,19 @@ fun MonthListItem(
                 }
                 if (PaymentMethod.fromCode(month.payment.paymentMethod) == PaymentMethod.POS) {
                     val hasImg = !month.payment.receiptImage.isNullOrBlank() || !month.payment.localReceiptImagePath.isNullOrBlank()
-                    val statusText = when {
-                        month.payment.receiptVerified -> "✅ رسید تاییدشده"
-                        hasImg -> "📎 دارای تصویر رسید"
-                        else -> "⚠️ بدون رسید"
-                    }
-                    val statusColor = when {
-                        month.payment.receiptVerified -> Color(0xFF2E7D32)
-                        hasImg -> MaterialTheme.colorScheme.primary
-                        else -> Color(0xFFEF6C00)
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(text = statusText, style = MaterialTheme.typography.labelSmall, color = statusColor, fontWeight = FontWeight.Medium)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ReceiptStatusPill(
+                        isVerified = month.payment.receiptVerified,
+                        hasImage = hasImg,
+                    )
                 }
             } else if (month.payments.isNotEmpty() && (month.status == MonthStatus.PARTIAL || month.payments.size > 1)) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     month.payments.forEach { p ->
                         val methodShort = PaymentMethod.fromCode(p.paymentMethod).shortTitle
+                        val isPos = PaymentMethod.fromCode(p.paymentMethod) == PaymentMethod.POS
+                        val hasImg = !p.receiptImage.isNullOrBlank() || !p.localReceiptImagePath.isNullOrBlank()
                         Surface(
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                             shape = RoundedCornerShape(10.dp),
@@ -899,6 +977,13 @@ fun MonthListItem(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    if (isPos) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        ReceiptStatusPill(
+                                            isVerified = p.receiptVerified,
+                                            hasImage = hasImg,
+                                        )
+                                    }
                                 }
                                 IconButton(onClick = { onPaymentEditClick(p) }) {
                                     Icon(
@@ -912,5 +997,29 @@ fun MonthListItem(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReceiptStatusPill(
+    isVerified: Boolean,
+    hasImage: Boolean,
+) {
+    val (label, bgColor, fgColor) = when {
+        isVerified -> Triple("✅ رسید تاییدشده", Color(0xFFE8F5E9), Color(0xFF1B5E20))
+        hasImage -> Triple("📎 دارای تصویر رسید", Color(0xFFE3F2FD), Color(0xFF0D47A1))
+        else -> Triple("⚠️ بدون رسید", Color(0xFFFFF3E0), Color(0xFFE65100))
+    }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bgColor,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fgColor,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
 }
