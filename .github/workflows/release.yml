@@ -110,6 +110,7 @@ jobs:
           prerelease: false
 
       - name: Update update.json after release
+        if: "!contains(github.server_url, 'github.com')"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -118,16 +119,35 @@ jobs:
           VERSION_CODE=$(grep 'versionCode' app/build.gradle.kts | head -n 1 | awk '{print $3}')
           APK_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/${TAG_NAME}/MonthlyPaymentApp-${TAG_NAME}.apk"
 
+          # قبل از آپدیت update.json مطمئن می‌شویم فایل APK واقعاً قابل دانلود است
+          echo "Verifying APK URL before updating update.json: ${APK_URL}"
+          curl -fsIL --retry 4 --retry-delay 5 -o /dev/null "$APK_URL"
+
+          # خواندن متن توضیحات از فایل release_notes.txt یا پیام تگ قبل از رفتن به شاخه main
+          NOTES_CONTENT=""
+          if [ -s "release_notes.txt" ]; then
+            NOTES_CONTENT=$(cat release_notes.txt)
+          else
+            git fetch --tags origin "$TAG_NAME" || true
+            TAG_MSG=$(git tag -l --format='%(contents)' "$TAG_NAME" || true)
+            if [ -n "$TAG_MSG" ]; then
+              NOTES_CONTENT="$TAG_MSG"
+            fi
+          fi
+          export NOTES_CONTENT
+
           git config user.name "actions-bot"
           git config user.email "bot@mizbanplatform.ir"
-          git fetch origin main || true
-          git checkout main || true
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
 
           python3 - "$VERSION_CODE" "$VERSION_NAME" "$APK_URL" << 'PYEOF'
           import json, os, sys
           ver_code = int(sys.argv[1])
           ver_name = sys.argv[2]
           apk_url = sys.argv[3]
+          notes = os.environ.get("NOTES_CONTENT", "").strip()
           data = {}
           if os.path.exists("update.json"):
               try:
@@ -138,13 +158,21 @@ jobs:
           data["versionCode"] = ver_code
           data["versionName"] = ver_name
           data["url"] = apk_url
-          data.setdefault("releaseNotes", "بهبود عملکرد و رفع اشکالات برنامه")
+          if notes:
+              data["releaseNotes"] = notes
+          else:
+              data.setdefault("releaseNotes", "بهبود عملکرد و رفع اشکالات برنامه")
           data.setdefault("isForceUpdate", False)
+          data.setdefault("adminOnly", False)
           with open("update.json", "w", encoding="utf-8") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)
               f.write("\n")
           PYEOF
 
-          git add update.json
-          git commit -m "auto-update update.json for release ${TAG_NAME}" || true
-          git push origin main || echo "Push skipped or not needed"
+          if git diff --quiet update.json; then
+            echo "update.json is already up to date."
+          else
+            git add update.json
+            git commit -m "auto-update update.json for release ${TAG_NAME}"
+            git push origin main
+          fi
