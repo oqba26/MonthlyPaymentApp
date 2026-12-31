@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.viewmodel
 
+import com.oqba26.monthlypaymentapp.data.model.PaymentCategory
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
@@ -30,12 +31,15 @@ data class PersonUiModel(
     val lastPaymentAmount: Double? = null,
     val lastPaymentMethod: String? = null,
     val lastPaymentHasVerifiedReceipt: Boolean = false,
-    val lastPaymentHasReceiptImage: Boolean = false
+    val lastPaymentHasReceiptImage: Boolean = false,
+    val category: String = PaymentCategory.SALARY,
+    val totalPaymentsCount: Int = 0
 )
 
 data class PersonListUiState(
     val unpaidPersons: List<PersonUiModel> = emptyList(),
     val paidPersons: List<PersonUiModel> = emptyList(),
+    val nonCommittedPersons: List<PersonUiModel> = emptyList(),
     val archivedPersons: List<PersonUiModel> = emptyList(),
     val allActivePersons: List<PersonUiModel> = emptyList(),
     val activeCategory: String = "salary",
@@ -107,7 +111,8 @@ sealed class PersonScreenEvent {
         val startMonth: Int = 1,
         val startYear: Int = 1405,
         val initialPaymentAmount: Double = 0.0,
-        val initialPaymentMethod: String = PaymentMethod.POS.code
+        val initialPaymentMethod: String = PaymentMethod.POS.code,
+        val isNonCommitted: Boolean = false
     ) : PersonScreenEvent()
     data class UpdatePerson(
         val personId: String,
@@ -117,6 +122,13 @@ sealed class PersonScreenEvent {
         val startMonth: Int = 1,
         val startYear: Int = 1403,
         val isAnonymous: Boolean = false
+    ) : PersonScreenEvent()
+    data class TogglePersonCommitment(
+        val personId: String,
+        val makeCommitted: Boolean,
+        val updatedName: String? = null,
+        val startMonth: Int = 1,
+        val startYear: Int = 1405
     ) : PersonScreenEvent()
     data class DeletePerson(val personId: String) : PersonScreenEvent()
     data class ArchivePerson(val personId: String) : PersonScreenEvent()
@@ -192,7 +204,10 @@ data class DashboardUiModel(
     val paidCount: Int = 0,
     val totalCount: Int = 0,
     val totalIncome: Double = 0.0,
+    val nonCommittedMonthIncome: Double = 0.0,
     val totalCycleIncome: Double = 0.0,
+    val nonCommittedCycleIncome: Double = 0.0,
+    val nonCommittedCount: Int = 0,
     val previousCycleIncome: Double = 0.0,
     val previousCycleTitle: String = "",
     val progress: Float = 0f
@@ -204,7 +219,9 @@ data class MonthlyFinancialReport(
     val monthName: String,
     val totalAmount: Double,
     val paymentCount: Int,
-    val payerNames: List<String>
+    val payerNames: List<String>,
+    val committedTotal: Double = totalAmount,
+    val nonCommittedTotal: Double = 0.0
 )
 
 data class CyclePaymentDetail(
@@ -216,7 +233,8 @@ data class CyclePaymentDetail(
     val targetYear: Int,
     val targetMonth: Int = 0,
     val paymentMethod: PaymentMethod,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val isNonCommitted: Boolean = false
 )
 
 data class CyclePersonGroup(
@@ -224,7 +242,8 @@ data class CyclePersonGroup(
     val personName: String,
     val totalAmount: Double,
     val latestTimestampMillis: Long,
-    val payments: List<CyclePaymentDetail>
+    val payments: List<CyclePaymentDetail>,
+    val isNonCommitted: Boolean = false
 )
 
 data class CycleFinancialReport(
@@ -239,7 +258,9 @@ data class CycleFinancialReport(
     val cardOtherTotal: Double,
     val cashTotal: Double,
     val details: List<CyclePaymentDetail>,
-    val personGroups: List<CyclePersonGroup> = emptyList()
+    val personGroups: List<CyclePersonGroup> = emptyList(),
+    val committedTotal: Double = totalAmount,
+    val nonCommittedTotal: Double = 0.0
 )
 
 data class DebtorDetail(

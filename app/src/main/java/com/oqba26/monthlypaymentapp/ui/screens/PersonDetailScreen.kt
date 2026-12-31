@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -70,6 +71,7 @@ import androidx.core.content.ContextCompat
 import androidx.navigation.NavController
 import com.oqba26.monthlypaymentapp.viewmodel.ContactViewModel
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.oqba26.monthlypaymentapp.data.model.PaymentCategory
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.ui.components.AttachReceiptToPaymentsDialog
@@ -100,7 +102,10 @@ fun PersonDetailScreen(
 
     val detailState by viewModel.personDetailState.collectAsState()
     val defaultPaymentAmount by viewModel.defaultPaymentAmountFlow.collectAsState(initial = 0.0)
-    val isMosque = detailState.person?.category == "mosque"
+    val isMosque = detailState.person?.category == PaymentCategory.MOSQUE
+    val isNonCommitted = detailState.person?.category == PaymentCategory.SALARY_OTHER
+    val isFlexible = isMosque || isNonCommitted
+    val isSalaryFamily = detailState.person?.let { PaymentCategory.isSalaryFamily(it.category) } == true
 
     var expandedMonth by remember { mutableStateOf<Int?>(null) }
     var editingPayment by remember { mutableStateOf<PaymentRecord?>(null) }
@@ -108,10 +113,11 @@ fun PersonDetailScreen(
     var editingPerson by remember { mutableStateOf(value = false) }
     var cardToUnlink by remember { mutableStateOf<PersonKnownCard?>(null) }
     var showAttachReceiptDialog by remember { mutableStateOf(false) }
+    var pendingCommitmentTarget by remember { mutableStateOf<Boolean?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         val displayName = detailState.person?.let { p ->
-            if (p.isAnonymous && (p.category == "mosque")) "خیر ناشناس (${p.name})" else p.name
+            PaymentCategory.formatPersonDisplayName(p)
         } ?: "..."
 
         PersonDetailHeader(
@@ -128,6 +134,15 @@ fun PersonDetailScreen(
                 year = detailState.selectedYear,
             ) { offset ->
                 viewModel.onEvent(PersonScreenEvent.ChangeYear(offset))
+            }
+
+            if (isSalaryFamily && detailState.person != null) {
+                CommitmentStatusBanner(
+                    isCommitted = !isNonCommitted,
+                    onToggle = { makeCommitted ->
+                        pendingCommitmentTarget = makeCommitted
+                    }
+                )
             }
 
             if (detailState.knownCards.isNotEmpty()) {
@@ -151,7 +166,7 @@ fun PersonDetailScreen(
                     MonthListItem(
                         month = monthModel,
                         startMonth = detailState.person?.startMonth ?: 1,
-                        isMosqueCategory = isMosque,
+                        isMosqueCategory = isFlexible,
                         onHeaderClick = {
                             expandedMonth = if (expandedMonth == monthModel.month) null else monthModel.month
                         },
@@ -175,12 +190,12 @@ fun PersonDetailScreen(
         detailState.person!!.monthlyCommitment
     } else defaultPaymentAmount
     val isAnonymousPerson = detailState.person?.isAnonymous == true
-    val effectiveCommitmentForSurplus = if (isMosque || isAnonymousPerson) 0.0 else personCommitment
+    val effectiveCommitmentForSurplus = if (isFlexible || isAnonymousPerson) 0.0 else personCommitment
 
     editingPayment?.let { payment ->
         val monthStateForEdit = detailState.monthStates.find { it.month == payment.shamsiMonth }
         val otherPaidInMonth = ((monthStateForEdit?.paidAmount ?: payment.amount) - payment.amount).coerceAtLeast(0.0)
-        val monthCommitment = if (isMosque || isAnonymousPerson) {
+        val monthCommitment = if (isFlexible || isAnonymousPerson) {
             0.0
         } else {
             monthStateForEdit?.commitmentAmount?.takeIf { it > 0.0 } ?: effectiveCommitmentForSurplus
@@ -228,13 +243,15 @@ fun PersonDetailScreen(
         val currentDateTime = formatTimestampToPersianDateTime(initialTimestamp)
         val monthModel = detailState.monthStates.find { it.month == month }
         val monthCommitment = monthModel?.commitmentAmount?.takeIf { it > 0.0 } ?: personCommitment
-        val isPartial = !isMosque && !isAnonymousPerson && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
+        val isPartial = !isFlexible && !isAnonymousPerson && monthModel?.status == MonthStatus.PARTIAL && monthModel.remainingAmount > 0.0
         val targetAmount = if (isPartial) monthModel.remainingAmount else monthCommitment
-        val targetCommitment = if (isMosque || isAnonymousPerson) 0.0 else targetAmount
+        val targetCommitment = if (isFlexible || isAnonymousPerson) 0.0 else targetAmount
 
         val isCurrentMonth = (month == getCurrentShamsiMonth()) && (detailState.selectedYear == getCurrentShamsiYear())
         val initialDesc = when {
             isMosque -> "پرداخت کمک به مسجد در تاریخ $currentDateTime ثبت شد."
+            isNonCommitted && isCurrentMonth -> "پرداخت غیرمتعهد برای ماه جاری در تاریخ $currentDateTime ثبت شد."
+            isNonCommitted -> "پرداخت غیرمتعهد برای $monthName در تاریخ $currentDateTime ثبت شد."
             isPartial && isCurrentMonth -> "تکمیل پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
             isPartial -> "تکمیل پرداخت برای $monthName در تاریخ $currentDateTime ثبت شد."
             isCurrentMonth -> "پرداخت برای ماه جاری در تاریخ $currentDateTime ثبت شد."
@@ -276,6 +293,7 @@ fun PersonDetailScreen(
             initialStartYear = detailState.person?.startYear ?: getCurrentShamsiYear(),
             initialIsAnonymous = detailState.person?.isAnonymous ?: false,
             isMosqueCategory = isMosque,
+            isNonCommittedCategory = isNonCommitted,
             onConfirm = { name, phone, commitment, month, year, isAnon ->
                 viewModel.onEvent(PersonScreenEvent.UpdatePerson(personId, name, phone, commitment, month, year, isAnon))
                 editingPerson = false
@@ -290,6 +308,30 @@ fun PersonDetailScreen(
                 contactViewModel.findSimilarContacts(name)
             }
         )
+    }
+
+    pendingCommitmentTarget?.let { makeCommitted ->
+        val person = detailState.person
+        if (person != null) {
+            ToggleCommitmentDialog(
+                makeCommitted = makeCommitted,
+                currentName = person.name,
+                isCurrentlyAnonymous = person.isAnonymous,
+                onConfirm = { updatedName, startMonth, startYear ->
+                    viewModel.onEvent(
+                        PersonScreenEvent.TogglePersonCommitment(
+                            personId = person.id,
+                            makeCommitted = makeCommitted,
+                            updatedName = updatedName,
+                            startMonth = startMonth,
+                            startYear = startYear
+                        )
+                    )
+                    pendingCommitmentTarget = null
+                },
+                onDismiss = { pendingCommitmentTarget = null }
+            )
+        }
     }
 
     if (showAttachReceiptDialog && detailState.person != null) {
@@ -497,6 +539,184 @@ private fun PersonDetailHeader(
 }
 
 @Composable
+private fun CommitmentStatusBanner(
+    isCommitted: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isCommitted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isCommitted) "عضو متعهد ماهانه" else "عضو غیرمتعهد (خارج از لیست تعهد)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isCommitted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    text = if (isCommitted) {
+                        "در لیست پرداخت‌نشده‌ها و بدهی ماهانه محاسبه می‌شود"
+                    } else {
+                        "برای افزودن به لیست متعهدها، این کلید را روشن کنید"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = isCommitted,
+                onCheckedChange = onToggle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToggleCommitmentDialog(
+    makeCommitted: Boolean,
+    currentName: String,
+    isCurrentlyAnonymous: Boolean,
+    onConfirm: (String?, Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val currentShamsiYear = getCurrentShamsiYear()
+    val currentShamsiMonth = getCurrentShamsiMonth()
+    var nameInput by remember(currentName, isCurrentlyAnonymous) {
+        mutableStateOf(if (isCurrentlyAnonymous && currentName.trim() == "ناشناس") "" else currentName)
+    }
+    var startYear by remember { mutableIntStateOf(currentShamsiYear) }
+    var startMonth by remember { mutableIntStateOf(currentShamsiMonth) }
+
+    val needsRealName = makeCommitted && (isCurrentlyAnonymous || currentName.trim() == "ناشناس")
+    val canConfirm = !needsRealName || (nameInput.isNotBlank() && nameInput.trim() != "ناشناس")
+
+    Dialog(onDismissRequest = onDismiss) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (makeCommitted) "افزودن به لیست متعهدها" else "تغییر به حالت غیرمتعهد",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (makeCommitted) {
+                            "این شخص به همراه تمام پرداخت‌ها و رسیدهایش به لیست متعهدها منتقل می‌شود و از تاریخ شروع انتخابی در محاسبه ماهانه قرار می‌گیرد."
+                        } else {
+                            "این شخص به همراه تمام پرداخت‌ها و رسیدهایش به لیست غیرمتعهد منتقل می‌شود و دیگر به عنوان بدهکار ماهانه نمایش داده نمی‌شود."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (needsRealName) {
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("نام شخص (برای لیست متعهدها الزامی است)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (makeCommitted) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    var expandedYear by remember { mutableStateOf(false) }
+                                    OutlinedButton(
+                                        onClick = { expandedYear = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("سال ${startYear.toString().toPersianDigits()}")
+                                    }
+                                    DropdownMenu(expanded = expandedYear, onDismissRequest = { expandedYear = false }) {
+                                        (currentShamsiYear - 1..currentShamsiYear + 1).forEach { y ->
+                                            DropdownMenuItem(
+                                                text = { Text(y.toString().toPersianDigits()) },
+                                                onClick = { startYear = y; expandedYear = false }
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    var expandedMonth by remember { mutableStateOf(false) }
+                                    OutlinedButton(
+                                        onClick = { expandedMonth = true },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(getPersianMonthName(startMonth))
+                                    }
+                                    DropdownMenu(expanded = expandedMonth, onDismissRequest = { expandedMonth = false }) {
+                                        (1..12).forEach { m ->
+                                            DropdownMenuItem(
+                                                text = { Text(getPersianMonthName(m)) },
+                                                onClick = { startMonth = m; expandedMonth = false }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onConfirm(
+                                    if (needsRealName) nameInput.trim() else null,
+                                    startMonth,
+                                    startYear
+                                )
+                            },
+                            enabled = canConfirm,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (makeCommitted) "افزودن به متعهدها" else "تأیید انتقال")
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("لغو")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun UpdatePersonDialog(
     initialName: String,
     initialPhone: String?,
@@ -505,6 +725,7 @@ fun UpdatePersonDialog(
     initialStartYear: Int = 1403,
     initialIsAnonymous: Boolean = false,
     isMosqueCategory: Boolean = false,
+    isNonCommittedCategory: Boolean = false,
     onConfirm: (String, String, Double, Int, Int, Boolean) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -558,7 +779,7 @@ fun UpdatePersonDialog(
                         fontWeight = FontWeight.Bold
                     )
 
-                    if (isMosqueCategory) {
+                    if (isMosqueCategory || isNonCommittedCategory) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -570,7 +791,7 @@ fun UpdatePersonDialog(
                                 onCheckedChange = { isAnonymous = it }
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("ثبت به صورت خیر ناشناس")
+                            Text(if (isMosqueCategory) "ثبت به صورت خیر ناشناس" else "ثبت به صورت ناشناس")
                         }
                     }
 
@@ -670,7 +891,7 @@ fun UpdatePersonDialog(
                         }
                     }
 
-                    if (!isMosqueCategory) {
+                    if (!isMosqueCategory && !isNonCommittedCategory) {
                         // انتخاب ماه و سال شروع
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
@@ -726,12 +947,12 @@ fun UpdatePersonDialog(
                     ) {
                         Button(
                             onClick = {
-                                if (name.isNotBlank()) {
-                                    val commitment = if (isMosqueCategory) initialCommitment else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
+                                if (isAnonymous || name.isNotBlank()) {
+                                    val commitment = if (isMosqueCategory || isNonCommittedCategory) initialCommitment else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
                                     onConfirm(name, phoneNumber, commitment, startMonth, startYear, isAnonymous)
                                 }
                             },
-                            enabled = name.isNotBlank()
+                            enabled = isAnonymous || name.isNotBlank()
                         ) {
                             Text("ذخیره تغییرات")
                         }

@@ -340,4 +340,50 @@ class CycleReportCalculatorTest {
         assertEquals(900_000.0, ayoubGroup.totalAmount, 0.01)
         assertEquals(listOf(7, 6, 5), ayoubGroup.payments.map { it.targetMonth })
     }
+
+    @Test
+    fun buildCycleReportsTracksCommittedAndNonCommittedBreakdownAndAnonymousNames() {
+        val dey9 = shamsiNoonMillis(1405, 10, 9)
+        val persons = mapOf(
+            "c1" to Person(id = "c1", name = "حسن تاجی", category = "salary"),
+            "o1" to Person(id = "o1", name = "ناشناس", category = "salary_other", isAnonymous = true),
+            "o2" to Person(id = "o2", name = "کارت ۸۲۹۱", category = "salary_other", isAnonymous = true)
+        )
+        val payments = listOf(
+            PaymentRecord(
+                id = "c-pay", personId = "c1", amount = 9_600_000.0,
+                shamsiYear = 1405, shamsiMonth = 9, timestamp = dey9, createdAt = dey9,
+                category = "salary", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "o-pay-1", personId = "o1", amount = 1_100_000.0,
+                shamsiYear = 1405, shamsiMonth = 10, timestamp = dey9, createdAt = dey9,
+                category = "salary_other", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "o-pay-2", personId = "o2", amount = 900_000.0,
+                shamsiYear = 1405, shamsiMonth = 10, timestamp = dey9, createdAt = dey9,
+                category = "salary_other", paymentMethod = PaymentMethod.POS.code
+            )
+        )
+
+        val report = CycleReportCalculator.buildCycleReports(
+            categoryPayments = payments,
+            personsMap = persons,
+            category = "salary",
+            referenceMillis = dey9
+        ).single()
+
+        assertEquals(11_600_000.0, report.totalAmount, 0.01)
+        assertEquals(9_600_000.0, report.committedTotal, 0.01)
+        assertEquals(2_000_000.0, report.nonCommittedTotal, 0.01)
+
+        val byId = report.personGroups.associateBy { it.personId }
+        assertEquals("ناشناس", byId["o1"]?.personName)
+        assertEquals(true, byId["o1"]?.isNonCommitted)
+        assertEquals("ناشناس (کارت ۸۲۹۱)", byId["o2"]?.personName)
+        assertEquals(true, byId["o2"]?.isNonCommitted)
+        assertEquals("حسن تاجی", byId["c1"]?.personName)
+        assertEquals(false, byId["c1"]?.isNonCommitted)
+    }
 }

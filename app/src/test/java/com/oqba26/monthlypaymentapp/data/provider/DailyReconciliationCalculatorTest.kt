@@ -172,4 +172,68 @@ class DailyReconciliationCalculatorTest {
         assertEquals(18, MIGRATION_18_19.startVersion)
         assertEquals(19, MIGRATION_18_19.endVersion)
     }
+
+    @Test
+    fun calculateIncludesSalaryOtherInShaparakAndCardToCardReconciliation() {
+        val now = noonOnOffsetDays(0)
+        val yesterday = noonOnOffsetDays(-1)
+
+        val persons = listOf(
+            Person(id = "c1", name = "حسن تاجی", category = "salary"),
+            Person(id = "o1", name = "ناشناس", category = "salary_other", isAnonymous = true),
+            Person(id = "o2", name = "کارت ۸۲۹۱", category = "salary_other", isAnonymous = true)
+        )
+
+        val payments = listOf(
+            PaymentRecord(
+                id = "y-committed", personId = "c1", amount = 8_300_000.0, shamsiYear = 1405, shamsiMonth = 9,
+                timestamp = yesterday, createdAt = yesterday, category = "salary", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "y-other-1", personId = "o1", amount = 1_100_000.0, shamsiYear = 1405, shamsiMonth = 10,
+                timestamp = yesterday, createdAt = yesterday, category = "salary_other", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "y-other-2", personId = "o2", amount = 900_000.0, shamsiYear = 1405, shamsiMonth = 10,
+                timestamp = yesterday, createdAt = yesterday, category = "salary_other", paymentMethod = PaymentMethod.POS.code
+            ),
+            PaymentRecord(
+                id = "t-other-card", personId = "o2", amount = 250_000.0, shamsiYear = 1405, shamsiMonth = 10,
+                timestamp = now, createdAt = now, category = "salary_other", paymentMethod = PaymentMethod.CARD_POSTBANK.code
+            )
+        )
+
+        val bankIncomes = listOf(
+            PayamHesabIncomeRecord(
+                id = 1L, bankName = "پست بانک", amountRial = 103_000_000L, amountToman = 10_300_000.0,
+                subtype = PayamHesabReader.SUBTYPE_SHAPARAK, timestamp = now, title = "واریز شاپرک", rawMessage = ""
+            ),
+            PayamHesabIncomeRecord(
+                id = 2L, bankName = "پست بانک", amountRial = 2_500_000L, amountToman = 250_000.0,
+                subtype = PayamHesabReader.SUBTYPE_CARD_TO_CARD, timestamp = now, title = "واریز به کارت", rawMessage = ""
+            )
+        )
+
+        val result = DailyReconciliationCalculator.calculate(
+            persons = persons,
+            payments = payments,
+            bankIncomes = bankIncomes,
+            providerStatus = BankProviderStatus.AVAILABLE,
+            nowMillis = now
+        )
+
+        assertEquals(8_300_000.0, result.yesterdayPosTotal, 0.01)
+        assertEquals(2_000_000.0, result.yesterdaySalaryOtherPosTotal, 0.01)
+        assertEquals(10_300_000.0, result.yesterdayCombinedPosTotal, 0.01)
+        assertTrue(result.isShaparakBalanced)
+        assertEquals(0.0, result.shaparakVsYesterdayPosDiff, 0.01)
+
+        assertEquals(250_000.0, result.todaySalaryOtherCardPostBankTotal, 0.01)
+        assertEquals(250_000.0, result.todayCombinedCardPostBankTotal, 0.01)
+        assertTrue(result.isCardToCardBalanced)
+        assertFalse(result.hasBankMismatch)
+        assertEquals(1, result.todayCount)
+        assertTrue(result.todayPayments.single().isNonCommitted)
+        assertEquals("ناشناس (کارت ۸۲۹۱)", result.todayPayments.single().personName)
+    }
 }

@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.data.provider
 
+import com.oqba26.monthlypaymentapp.data.model.PaymentCategory
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
@@ -18,7 +19,8 @@ data class DailyPaymentEntry(
     val shamsiYear: Int,
     val description: String,
     val receiptVerified: Boolean = false,
-    val hasReceiptImage: Boolean = false
+    val hasReceiptImage: Boolean = false,
+    val isNonCommitted: Boolean = false
 )
 
 enum class BankProviderStatus {
@@ -40,6 +42,10 @@ data class DailyBalanceAndReconciliation(
     val todayPayments: List<DailyPaymentEntry> = emptyList(),
     val yesterdayPosTotal: Double = 0.0,
     val yesterdayPosPayments: List<DailyPaymentEntry> = emptyList(),
+    val todaySalaryOtherPosTotal: Double = 0.0,
+    val todaySalaryOtherCardPostBankTotal: Double = 0.0,
+    val yesterdaySalaryOtherPosTotal: Double = 0.0,
+    val yesterdaySalaryOtherPosPayments: List<DailyPaymentEntry> = emptyList(),
     val todayMosquePosTotal: Double = 0.0,
     val todayMosqueCardPostBankTotal: Double = 0.0,
     val yesterdayMosquePosTotal: Double = 0.0,
@@ -56,26 +62,26 @@ data class DailyBalanceAndReconciliation(
     val todayPersonalBankIncomeTotal: Double = 0.0,
     val todayPersonalBankIncomeCount: Int = 0
 ) {
-    /** جمع کل کارتخوان دیروز (حقوق + مسجد روی دستگاه مشترک) */
+    /** جمع کل کارتخوان دیروز (حقوق متعهد + غیرمتعهد + مسجد روی دستگاه مشترک) */
     val yesterdayCombinedPosTotal: Double
-        get() = yesterdayPosTotal + yesterdayMosquePosTotal
+        get() = yesterdayPosTotal + yesterdaySalaryOtherPosTotal + yesterdayMosquePosTotal
 
-    /** جمع کل کارتخوان امروز (حقوق + مسجد روی دستگاه مشترک) */
+    /** جمع کل کارتخوان امروز (حقوق متعهد + غیرمتعهد + مسجد روی دستگاه مشترک) */
     val todayCombinedPosTotal: Double
-        get() = todayPosTotal + todayMosquePosTotal
+        get() = todayPosTotal + todaySalaryOtherPosTotal + todayMosquePosTotal
 
-    /** جمع کل کارت‌به‌کارت پست‌بانک امروز (حقوق + مسجد) */
+    /** جمع کل کارت‌به‌کارت پست‌بانک امروز (حقوق متعهد + غیرمتعهد + مسجد) */
     val todayCombinedCardPostBankTotal: Double
-        get() = todayCardPostBankTotal + todayMosqueCardPostBankTotal
+        get() = todayCardPostBankTotal + todaySalaryOtherCardPostBankTotal + todayMosqueCardPostBankTotal
 
-    /** مثبت یعنی شاپرک بانک بیشتر از کارتخوان دیروز اپ (حقوق + مسجد) است؛ منفی یعنی کمتر است. */
+    /** مثبت یعنی شاپرک بانک بیشتر از کارتخوان دیروز اپ (حقوق متعهد + غیرمتعهد + مسجد) است؛ منفی یعنی کمتر است. */
     val shaparakVsYesterdayPosDiff: Double
         get() = todayShaparakTotal - yesterdayCombinedPosTotal
 
     val isShaparakBalanced: Boolean
         get() = abs(shaparakVsYesterdayPosDiff) < 0.5
 
-    /** مثبت یعنی کارت‌به‌کارت بانکی بیشتر از ثبت‌شدهٔ کارت‌به‌کارت پست‌بانک در اپ (حقوق + مسجد) است. */
+    /** مثبت یعنی کارت‌به‌کارت بانکی بیشتر از ثبت‌شدهٔ کارت‌به‌کارت پست‌بانک در اپ (حقوق متعهد + غیرمتعهد + مسجد) است. */
     val cardToCardBankVsAppDiff: Double
         get() = todayCardToCardBankTotal - todayCombinedCardPostBankTotal
 
@@ -110,14 +116,16 @@ object DailyReconciliationCalculator {
     ): DailyBalanceAndReconciliation {
         val (todayStart, todayEnd) = getDayBoundsMillis(nowMillis)
         val (yesterdayStart, yesterdayEnd) = getYesterdayBoundsMillis(nowMillis)
-        val personNames = persons.associateBy({ it.id }, { it.name })
+        val personNames = persons.associateBy({ it.id }, { PaymentCategory.formatPersonDisplayName(it) })
 
-        // لیست‌های اصلی تراز روزانه مخصوص حقوق ماهانه ("salary") هستند
-        val salaryPayments = payments.filter { it.category == "salary" }
+        // لیست‌های اصلی تراز روزانه شامل حقوق متعهد و غیرمتعهد است
+        val committedSalaryPayments = payments.filter { it.category == PaymentCategory.SALARY }
+        val nonCommittedSalaryPayments = payments.filter { it.category == PaymentCategory.SALARY_OTHER }
+        val allSalaryPayments = payments.filter { PaymentCategory.isSalaryFamily(it.category) }
         // مبالغ کارتخوان و کارت پست‌بانک مسجد برای تراز دستگاه مشترک محاسبه می‌شوند
-        val mosquePayments = payments.filter { it.category == "mosque" }
+        val mosquePayments = payments.filter { it.category == PaymentCategory.MOSQUE }
 
-        val todayPayments = salaryPayments
+        val todayPayments = allSalaryPayments
             .mapNotNull { p ->
                 val time = effectivePaymentTimeMillis(p)
                 if (time in todayStart until todayEnd) p to time else null
@@ -135,11 +143,12 @@ object DailyReconciliationCalculator {
                     shamsiYear = p.shamsiYear,
                     description = p.description.orEmpty(),
                     receiptVerified = p.receiptVerified,
-                    hasReceiptImage = !p.receiptImage.isNullOrBlank() || !p.localReceiptImagePath.isNullOrBlank()
+                    hasReceiptImage = !p.receiptImage.isNullOrBlank() || !p.localReceiptImagePath.isNullOrBlank(),
+                    isNonCommitted = p.category == PaymentCategory.SALARY_OTHER
                 )
             }
 
-        val yesterdayPosPayments = salaryPayments
+        val yesterdayPosPayments = committedSalaryPayments
             .mapNotNull { p ->
                 val time = effectivePaymentTimeMillis(p)
                 if (time in yesterdayStart until yesterdayEnd &&
@@ -162,6 +171,33 @@ object DailyReconciliationCalculator {
                     shamsiMonth = p.shamsiMonth,
                     shamsiYear = p.shamsiYear,
                     description = p.description.orEmpty()
+                )
+            }
+
+        val yesterdaySalaryOtherPosPayments = nonCommittedSalaryPayments
+            .mapNotNull { p ->
+                val time = effectivePaymentTimeMillis(p)
+                if (time in yesterdayStart until yesterdayEnd &&
+                    PaymentMethod.fromCode(p.paymentMethod) == PaymentMethod.POS
+                ) {
+                    p to time
+                } else {
+                    null
+                }
+            }
+            .sortedByDescending { it.second }
+            .map { (p, time) ->
+                DailyPaymentEntry(
+                    paymentId = p.id,
+                    personId = p.personId,
+                    personName = personNames[p.personId] ?: "نامشخص",
+                    amount = p.amount,
+                    paymentMethod = PaymentMethod.POS,
+                    timestamp = time,
+                    shamsiMonth = p.shamsiMonth,
+                    shamsiYear = p.shamsiYear,
+                    description = p.description.orEmpty(),
+                    isNonCommitted = true
                 )
             }
 
@@ -204,12 +240,15 @@ object DailyReconciliationCalculator {
             }
         val yesterdayMosquePosTotal = yesterdayMosquePosPayments.sumOf { it.amount }
 
-        val todayPosTotal = todayPayments.filter { it.paymentMethod == PaymentMethod.POS }.sumOf { it.amount }
-        val todayCardPostBankTotal = todayPayments.filter { it.paymentMethod == PaymentMethod.CARD_POSTBANK }.sumOf { it.amount }
+        val todayPosTotal = todayPayments.filter { !it.isNonCommitted && it.paymentMethod == PaymentMethod.POS }.sumOf { it.amount }
+        val todaySalaryOtherPosTotal = todayPayments.filter { it.isNonCommitted && it.paymentMethod == PaymentMethod.POS }.sumOf { it.amount }
+        val todayCardPostBankTotal = todayPayments.filter { !it.isNonCommitted && it.paymentMethod == PaymentMethod.CARD_POSTBANK }.sumOf { it.amount }
+        val todaySalaryOtherCardPostBankTotal = todayPayments.filter { it.isNonCommitted && it.paymentMethod == PaymentMethod.CARD_POSTBANK }.sumOf { it.amount }
         val todayCardOtherTotal = todayPayments.filter { it.paymentMethod == PaymentMethod.CARD_OTHER }.sumOf { it.amount }
         val todayCashTotal = todayPayments.filter { it.paymentMethod == PaymentMethod.CASH }.sumOf { it.amount }
         val todayTotal = todayPayments.sumOf { it.amount }
         val yesterdayPosTotal = yesterdayPosPayments.sumOf { it.amount }
+        val yesterdaySalaryOtherPosTotal = yesterdaySalaryOtherPosPayments.sumOf { it.amount }
 
         val validTodayBankIncomes = bankIncomes.filter {
             it.timestamp in todayStart until todayEnd && it.subtype in PayamHesabReader.ALLOWED_SUBTYPES
@@ -229,6 +268,10 @@ object DailyReconciliationCalculator {
             todayPayments = todayPayments,
             yesterdayPosTotal = yesterdayPosTotal,
             yesterdayPosPayments = yesterdayPosPayments,
+            todaySalaryOtherPosTotal = todaySalaryOtherPosTotal,
+            todaySalaryOtherCardPostBankTotal = todaySalaryOtherCardPostBankTotal,
+            yesterdaySalaryOtherPosTotal = yesterdaySalaryOtherPosTotal,
+            yesterdaySalaryOtherPosPayments = yesterdaySalaryOtherPosPayments,
             todayMosquePosTotal = todayMosquePosTotal,
             todayMosqueCardPostBankTotal = todayMosqueCardPostBankTotal,
             yesterdayMosquePosTotal = yesterdayMosquePosTotal,

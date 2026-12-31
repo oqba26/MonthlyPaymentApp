@@ -1,5 +1,6 @@
 package com.oqba26.monthlypaymentapp.data.provider
 
+import com.oqba26.monthlypaymentapp.data.model.PaymentCategory
 import com.oqba26.monthlypaymentapp.data.model.PaymentMethod
 import com.oqba26.monthlypaymentapp.data.model.PaymentRecord
 import com.oqba26.monthlypaymentapp.data.model.Person
@@ -41,6 +42,8 @@ object CycleReportCalculator {
                 var cardPostBankTotal = 0.0
                 var cardOtherTotal = 0.0
                 var cashTotal = 0.0
+                var committedTotal = 0.0
+                var nonCommittedTotal = 0.0
 
                 val details = sortedItems.map { (_, millis, payment) ->
                     val method = PaymentMethod.fromCode(payment.paymentMethod)
@@ -50,11 +53,13 @@ object CycleReportCalculator {
                         PaymentMethod.CARD_OTHER -> cardOtherTotal += payment.amount
                         PaymentMethod.CASH -> cashTotal += payment.amount
                     }
+                    val isNonCommitted = payment.category == PaymentCategory.SALARY_OTHER
+                    if (isNonCommitted) nonCommittedTotal += payment.amount else committedTotal += payment.amount
                     val person = personsMap[payment.personId]
-                    val personName = when {
-                        person == null -> "نامشخص"
-                        (person.isAnonymous && category == "mosque") -> "خیر ناشناس (${person.name})"
-                        else -> person.name
+                    val personName = if (person == null) {
+                        "نامشخص"
+                    } else {
+                        PaymentCategory.formatPersonDisplayName(person)
                     }
                     CyclePaymentDetail(
                         paymentId = payment.id,
@@ -65,7 +70,8 @@ object CycleReportCalculator {
                         targetYear = payment.shamsiYear,
                         targetMonth = payment.shamsiMonth,
                         paymentMethod = method,
-                        timestampMillis = millis
+                        timestampMillis = millis,
+                        isNonCommitted = isNonCommitted
                     )
                 }
 
@@ -83,7 +89,8 @@ object CycleReportCalculator {
                             personName = sortedPersonPayments.first().personName,
                             totalAmount = sortedPersonPayments.sumOf { it.amount },
                             latestTimestampMillis = sortedPersonPayments.maxOf { it.timestampMillis },
-                            payments = sortedPersonPayments
+                            payments = sortedPersonPayments,
+                            isNonCommitted = sortedPersonPayments.all { it.isNonCommitted }
                         )
                     }
                     .sortedByDescending { it.latestTimestampMillis }
@@ -100,7 +107,9 @@ object CycleReportCalculator {
                     cardOtherTotal = cardOtherTotal,
                     cashTotal = cashTotal,
                     details = details,
-                    personGroups = personGroups
+                    personGroups = personGroups,
+                    committedTotal = committedTotal,
+                    nonCommittedTotal = nonCommittedTotal
                 )
             }
     }

@@ -374,6 +374,7 @@ fun AuthenticatedContent(
     var showGlobalReceiptScan by remember { mutableStateOf(false) }
     var mosqueMainTab by remember { mutableStateOf(0) }
     var mosqueExpenseSubTab by remember { mutableStateOf(0) }
+    var paidListSubTab by remember { mutableStateOf(0) }
     var showMosqueAddChoiceDialog by remember { mutableStateOf(false) }
     var showMosqueScanChoiceDialog by remember { mutableStateOf(false) }
     var showExpenseScanDialog by remember { mutableStateOf(false) }
@@ -572,13 +573,13 @@ fun AuthenticatedContent(
                             Icon(Icons.Default.Check, contentDescription = "Confirm Move", tint = Color.Green)
                         }
                     } else if (currentRoute == Screen.Unpaid.route || currentRoute == Screen.Paid.route || currentRoute == Screen.Mosque.route) {
-                        if (currentRoute == Screen.Unpaid.route || currentRoute == Screen.Mosque.route) {
+                        if (currentRoute == Screen.Unpaid.route || currentRoute == Screen.Mosque.route || (currentRoute == Screen.Paid.route && paidListSubTab == 1)) {
                             FilledIconButton(
                                 onClick = {
-                                    if (currentRoute == Screen.Mosque.route && isOwnerAdmin) {
-                                        showMosqueAddChoiceDialog = true
-                                    } else {
-                                        viewModel.onAddPersonClicked()
+                                    when {
+                                        currentRoute == Screen.Mosque.route && isOwnerAdmin -> showMosqueAddChoiceDialog = true
+                                        currentRoute == Screen.Paid.route && paidListSubTab == 1 -> viewModel.onAddPersonClicked(asNonCommitted = true)
+                                        else -> viewModel.onAddPersonClicked(asNonCommitted = false)
                                     }
                                 },
                                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -641,7 +642,17 @@ fun AuthenticatedContent(
                 PersonScreen(
                     viewModel = viewModel,
                     contactViewModel = contactViewModel,
-                    navController = navController
+                    navController = navController,
+                    onOpenNonCommitted = {
+                        paidListSubTab = 1
+                        navController.navigate(Screen.Paid.route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
             composable(Screen.Mosque.route) {
@@ -660,7 +671,9 @@ fun AuthenticatedContent(
                 PaidListScreen(
                     viewModel = viewModel,
                     contactViewModel = contactViewModel,
-                    navController = navController
+                    navController = navController,
+                    selectedSubTab = paidListSubTab,
+                    onSubTabChange = { paidListSubTab = it }
                 )
             }
             composable(Screen.Archive.route) {
@@ -694,7 +707,11 @@ fun AuthenticatedContent(
     }
 
     if (showGlobalReceiptScan) {
-        val scanCategory = if (currentRoute == Screen.Mosque.route) "mosque" else "salary"
+        val scanCategory = when {
+            currentRoute == Screen.Mosque.route -> "mosque"
+            currentRoute == Screen.Paid.route && paidListSubTab == 1 -> "salary_other"
+            else -> "salary"
+        }
         GlobalReceiptScanDialog(
             category = scanCategory,
             viewModel = viewModel,

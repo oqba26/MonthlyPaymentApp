@@ -84,6 +84,7 @@ fun DailyReconciliationDialog(
     val manualDiff = data.manualPosDiff(manualPosAmount)
     val todayPersonGroups = remember(data.todayPayments) { groupDailyPaymentsByPerson(data.todayPayments) }
     val yesterdayPosPersonGroups = remember(data.yesterdayPosPayments) { groupDailyPaymentsByPerson(data.yesterdayPosPayments) }
+    val yesterdayOtherPosPersonGroups = remember(data.yesterdaySalaryOtherPosPayments) { groupDailyPaymentsByPerson(data.yesterdaySalaryOtherPosPayments) }
     val yesterdayMosquePosPersonGroups = remember(data.yesterdayMosquePosPayments) { groupDailyPaymentsByPerson(data.yesterdayMosquePosPayments) }
 
     Dialog(
@@ -251,8 +252,13 @@ fun DailyReconciliationDialog(
                                         )
                                         ComparisonRow("واریز پایا/ساتنا شاپرک امروز (پست‌بانک):", data.todayShaparakTotal)
                                         ComparisonRow("کارتخوان دیروز حقوق در برنامه:", data.yesterdayPosTotal)
+                                        if (data.yesterdaySalaryOtherPosTotal > 0) {
+                                            ComparisonRow("کارتخوان دیروز غیرمتعهد در برنامه:", data.yesterdaySalaryOtherPosTotal)
+                                        }
                                         if (data.yesterdayMosquePosTotal > 0) {
                                             ComparisonRow("کارتخوان دیروز مسجد در برنامه:", data.yesterdayMosquePosTotal)
+                                        }
+                                        if (data.yesterdaySalaryOtherPosTotal > 0 || data.yesterdayMosquePosTotal > 0) {
                                             ComparisonRow("جمع کل کارتخوان دیروز (مشترک):", data.yesterdayCombinedPosTotal)
                                         }
 
@@ -297,8 +303,8 @@ fun DailyReconciliationDialog(
                                             }
                                         }
 
-                                        if (data.yesterdayPosPayments.isNotEmpty() || data.yesterdayMosquePosPayments.isNotEmpty()) {
-                                            val totalYestCount = data.yesterdayPosPayments.size + data.yesterdayMosquePosPayments.size
+                                        if (data.yesterdayPosPayments.isNotEmpty() || data.yesterdaySalaryOtherPosPayments.isNotEmpty() || data.yesterdayMosquePosPayments.isNotEmpty()) {
+                                            val totalYestCount = data.yesterdayPosPayments.size + data.yesterdaySalaryOtherPosPayments.size + data.yesterdayMosquePosPayments.size
                                             TextButton(
                                                 onClick = { showYesterdayPosList = !showYesterdayPosList },
                                                 modifier = Modifier.align(Alignment.Start)
@@ -315,6 +321,13 @@ fun DailyReconciliationDialog(
                                                             group = group,
                                                             prefix = "",
                                                             accentColor = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                    yesterdayOtherPosPersonGroups.forEach { group ->
+                                                        DailyCompactGroupRow(
+                                                            group = group,
+                                                            prefix = "[غیرمتعهد] ",
+                                                            accentColor = MaterialTheme.colorScheme.tertiary
                                                         )
                                                     }
                                                     yesterdayMosquePosPersonGroups.forEach { group ->
@@ -347,8 +360,13 @@ fun DailyReconciliationDialog(
                                         )
                                         ComparisonRow("واریز به کارت امروز (پست‌بانک):", data.todayCardToCardBankTotal)
                                         ComparisonRow("کارت‌به‌کارت پست‌بانک حقوق (اپ):", data.todayCardPostBankTotal)
+                                        if (data.todaySalaryOtherCardPostBankTotal > 0) {
+                                            ComparisonRow("کارت‌به‌کارت پست‌بانک غیرمتعهد (اپ):", data.todaySalaryOtherCardPostBankTotal)
+                                        }
                                         if (data.todayMosqueCardPostBankTotal > 0) {
                                             ComparisonRow("کارت‌به‌کارت پست‌بانک مسجد (اپ):", data.todayMosqueCardPostBankTotal)
+                                        }
+                                        if (data.todaySalaryOtherCardPostBankTotal > 0 || data.todayMosqueCardPostBankTotal > 0) {
                                             ComparisonRow("جمع کل کارت‌به‌کارت پست‌بانک (مشترک):", data.todayCombinedCardPostBankTotal)
                                         }
                                         if (data.todayCardOtherTotal > 0) {
@@ -488,8 +506,13 @@ fun DailyReconciliationDialog(
                                         negativeDiffHint = "جمع کارتخوان برنامه بیشتر است"
                                     )
                                 } else {
-                                    val posLabel = if (data.todayMosquePosTotal > 0) {
-                                        "جمع کارتخوان امروز: ${formatNumberAsPersian(data.todayPosTotal)} حقوق + ${formatNumberAsPersian(data.todayMosquePosTotal)} مسجد = ${formatNumberAsPersian(data.todayCombinedPosTotal)} تومان"
+                                    val posLabel = if (data.todayMosquePosTotal > 0 || data.todaySalaryOtherPosTotal > 0) {
+                                        val parts = buildList {
+                                            add("${formatNumberAsPersian(data.todayPosTotal)} متعهد")
+                                            if (data.todaySalaryOtherPosTotal > 0) add("${formatNumberAsPersian(data.todaySalaryOtherPosTotal)} غیرمتعهد")
+                                            if (data.todayMosquePosTotal > 0) add("${formatNumberAsPersian(data.todayMosquePosTotal)} مسجد")
+                                        }
+                                        "جمع کارتخوان امروز: ${parts.joinToString(" + ")} = ${formatNumberAsPersian(data.todayCombinedPosTotal)} تومان"
                                     } else {
                                         "جمع کارتخوان ثبت‌شده امروز در برنامه: ${formatNumberAsPersian(data.todayPosTotal)} تومان"
                                     }
@@ -599,11 +622,29 @@ private fun DailyPersonGroupCard(group: DailyPersonGroup) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entry.personName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = entry.personName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (entry.isNonCommitted) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "غیرمتعهد",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "بابت ${getPersianMonthName(entry.shamsiMonth)} ${entry.shamsiYear.toString().toPersianDigits()} • ${entry.paymentMethod.shortTitle} • ${formatTimestampToPersianTime(entry.timestamp)}",
                         style = MaterialTheme.typography.labelSmall,
@@ -673,6 +714,19 @@ private fun DailyPersonGroupCard(group: DailyPersonGroup) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (group.payments.all { it.isNonCommitted }) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "غیرمتعهد",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(6.dp)

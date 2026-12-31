@@ -338,6 +338,27 @@ class LocalPersonRepository(
         }
     }
 
+    /**
+     * تغییر دسته شخص (مثلاً انتقال بین «متعهد» و «غیرمتعهد») به صورت اتمی
+     * همراه با انتقال همه پرداخت‌های ثبت‌شده‌ی او و افزودن به صف همگام‌سازی.
+     */
+    suspend fun updatePersonCategoryLocally(
+        updatedPerson: Person,
+        updatedPayments: List<PaymentRecord>
+    ) {
+        database.withTransaction {
+            personDao.insertAll(listOf(updatedPerson.copy(needsSync = true)))
+            syncQueueDao.insert(SyncQueue(entityId = updatedPerson.id, type = SyncType.PERSON, operation = SyncOperation.UPDATE))
+            if (updatedPayments.isNotEmpty()) {
+                val syncedList = updatedPayments.map { it.copy(needsSync = true) }
+                paymentDao.insertAllPaymentRecords(syncedList)
+                syncedList.forEach { payment ->
+                    syncQueueDao.insert(SyncQueue(entityId = payment.id, type = SyncType.PAYMENT, operation = SyncOperation.INSERT))
+                }
+            }
+        }
+    }
+
     suspend fun archivePersonLocally(personId: String, isArchived: Boolean) {
         database.withTransaction {
             personDao.updateArchivedStatus(personId, isArchived)

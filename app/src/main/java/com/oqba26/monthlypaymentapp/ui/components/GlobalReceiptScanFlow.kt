@@ -126,7 +126,12 @@ fun GlobalReceiptScanDialog(
     val salaryCycleOverrides by viewModel.salaryCycleOverrides.collectAsState()
 
     val isMosque = category == "mosque"
-    val categoryTitle = if (isMosque) "کمک‌های مسجد" else "حقوق ماهانه"
+    val isNonCommitted = category == "salary_other"
+    val categoryTitle = when {
+        isMosque -> "کمک‌های مسجد"
+        isNonCommitted -> "افراد غیرمتعهد"
+        else -> "حقوق ماهانه"
+    }
 
     var step by remember { mutableStateOf<GlobalScanStep>(GlobalScanStep.SourcePicker) }
     var activeTempImagePath by remember { mutableStateOf<String?>(null) }
@@ -140,13 +145,17 @@ fun GlobalReceiptScanDialog(
 
     fun proceedToNewPayment(person: PersonUiModel, scanState: ReceiptScanUiState) {
         val receiptToman = scanState.response?.receipt?.amountToman?.toDouble()
-        val openBulk = ReceiptCardMatcher.shouldOpenBulkDialog(
-            person = person,
-            category = category,
-            receiptAmountToman = receiptToman,
-            defaultPaymentAmount = defaultPaymentAmount,
-        )
-        if (!isMosque && person.hasPaidThisMonth && person.debtCount == 0 && !openBulk) {
+        val openBulk = if (isNonCommitted) {
+            false
+        } else {
+            ReceiptCardMatcher.shouldOpenBulkDialog(
+                person = person,
+                category = category,
+                receiptAmountToman = receiptToman,
+                defaultPaymentAmount = defaultPaymentAmount,
+            )
+        }
+        if (!isMosque && !isNonCommitted && person.hasPaidThisMonth && person.debtCount == 0 && !openBulk) {
             Toast.makeText(
                 context,
                 "توجه: ماه جاری قبلاً برای ${person.name} ثبت شده است.",
@@ -225,10 +234,10 @@ fun GlobalReceiptScanDialog(
                     maskedCard = resp.receipt?.maskedCard,
                     category = category,
                 )
-                val activeList = if (uiState.activeCategory == category) {
-                    uiState.allActivePersons
-                } else {
-                    emptyList()
+                val activeList = when {
+                    isNonCommitted -> uiState.nonCommittedPersons
+                    uiState.activeCategory == category -> uiState.allActivePersons
+                    else -> emptyList()
                 }
                 if (matches.size == 1) {
                     val matchedPerson = activeList.find { it.id == matches.first().personId }
@@ -450,10 +459,10 @@ fun GlobalReceiptScanDialog(
         }
 
         is GlobalScanStep.SelectPerson -> {
-            val activePersons = if (uiState.activeCategory == category) {
-                uiState.allActivePersons
-            } else {
-                emptyList()
+            val activePersons = when {
+                isNonCommitted -> uiState.nonCommittedPersons
+                uiState.activeCategory == category -> uiState.allActivePersons
+                else -> emptyList()
             }
             val personById = remember(activePersons) { activePersons.associateBy { it.id } }
             var query by remember { mutableStateOf("") }

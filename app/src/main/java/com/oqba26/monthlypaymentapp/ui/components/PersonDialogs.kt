@@ -187,17 +187,25 @@ fun ContactSuggestionDialog(
 @Composable
 fun AddNewPersonDialog(
     isMosqueCategory: Boolean = false,
-    onConfirm: (String, String, Boolean, Double, Int, Int, Double, String) -> Unit,
+    initialIsNonCommitted: Boolean = false,
+    allowNonCommittedToggle: Boolean = false,
+    onConfirm: (String, String, Boolean, Double, Int, Int, Double, String, Boolean) -> Unit,
     onDismiss: () -> Unit,
     onSearchContact: (String) -> List<ContactMatch>
 ) {
     var name by remember { mutableStateOf("") }
     var phoneNumber by remember { mutableStateOf("") }
     var isAnonymous by remember { mutableStateOf(value = false) }
+    var isNonCommitted by remember(initialIsNonCommitted, isMosqueCategory) {
+        mutableStateOf(!isMosqueCategory && initialIsNonCommitted)
+    }
     var monthlyCommitment by remember { mutableStateOf("") }
     var initialPaymentAmount by remember { mutableStateOf("") }
     var initialPaymentMethod by remember { mutableStateOf(PaymentMethod.POS) }
     var isSubmitting by remember { mutableStateOf(false) }
+
+    val showAnonymousOption = isMosqueCategory || isNonCommitted
+    val showInitialPaymentSection = isMosqueCategory && isAnonymous || isNonCommitted
 
     val currentShamsiYear = getCurrentShamsiYear()
     val currentShamsiMonth = getCurrentShamsiMonth()
@@ -234,26 +242,64 @@ fun AddNewPersonDialog(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Text(
-                        text = if (isAnonymous) "ثبت کمک آنی" else "افزودن شخص جدید",
+                        text = when {
+                            isMosqueCategory && isAnonymous -> "ثبت کمک آنی"
+                            isNonCommitted && isAnonymous -> "ثبت پرداخت‌کننده ناشناس (غیرمتعهد)"
+                            isNonCommitted -> "افزودن شخص غیرمتعهد"
+                            else -> "افزودن شخص جدید"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
 
-                    if (isMosqueCategory) {
+                    if (!isMosqueCategory && allowNonCommittedToggle) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    isNonCommitted = !isNonCommitted
+                                    if (!isNonCommitted) isAnonymous = false
+                                }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Checkbox(
+                                checked = isNonCommitted,
+                                onCheckedChange = {
+                                    isNonCommitted = it
+                                    if (!it) isAnonymous = false
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("ثبت به صورت غیرمتعهد (خارج از لیست تعهد)")
+                        }
+                    }
+
+                    if (showAnonymousOption) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { isAnonymous = !isAnonymous }
-                                .padding(vertical = 4.dp)
+                                .padding(vertical = 2.dp)
                         ) {
                             Checkbox(
                                 checked = isAnonymous,
                                 onCheckedChange = { isAnonymous = it }
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("ثبت به صورت خیر ناشناس")
+                            Text(if (isMosqueCategory) "ثبت به صورت خیر ناشناس" else "ثبت به صورت ناشناس")
                         }
+                    }
+
+                    if (isNonCommitted && isAnonymous) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("برچسب / یادداشت اختیاری (مثلاً کارت ۸۲۹۱)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     if (!isAnonymous) {
@@ -362,27 +408,32 @@ fun AddNewPersonDialog(
                         }
                     }
 
-                    if (isMosqueCategory) {
-                        if (isAnonymous) {
-                            OutlinedTextField(
-                                value = initialPaymentAmount,
-                                onValueChange = { value ->
-                                    if (value.length <= 12) {
-                                        val digitsOnly = value.filter { it.isDigit() || (it in '\u0660'..'\u0669') || (it in '\u06f0'..'\u06f9') }
-                                        initialPaymentAmount = digitsOnly.map {
-                                            when (it) {
-                                                in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
-                                                in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()
-                                                else -> it
-                                            }
-                                        }.joinToString("")
-                                    }
-                                },
-                                label = { Text("مبلغ پرداختی (تومان)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                visualTransformation = PersianNumberVisualTransformation()
-                            )
+                    if (showInitialPaymentSection) {
+                        OutlinedTextField(
+                            value = initialPaymentAmount,
+                            onValueChange = { value ->
+                                if (value.length <= 12) {
+                                    val digitsOnly = value.filter { it.isDigit() || (it in '\u0660'..'\u0669') || (it in '\u06f0'..'\u06f9') }
+                                    initialPaymentAmount = digitsOnly.map {
+                                        when (it) {
+                                            in '\u0660'..'\u0669' -> (it.code - '\u0660'.code + '0'.code).toChar()
+                                            in '\u06f0'..'\u06f9' -> (it.code - '\u06f0'.code + '0'.code).toChar()
+                                            else -> it
+                                        }
+                                    }.joinToString("")
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (isMosqueCategory) "مبلغ پرداختی (تومان)"
+                                    else "مبلغ پرداخت اولیه (اختیاری - تومان)"
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            visualTransformation = PersianNumberVisualTransformation()
+                        )
+                        if (initialPaymentAmount.isNotBlank()) {
                             PaymentMethodSelector(
                                 selectedMethod = initialPaymentMethod,
                                 onMethodSelected = { initialPaymentMethod = it }
@@ -390,7 +441,7 @@ fun AddNewPersonDialog(
                         }
                     }
 
-                    if (!isAnonymous && !isMosqueCategory) {
+                    if (!isAnonymous && !isMosqueCategory && !isNonCommitted) {
                         // انتخاب ماه و سال شروع
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("تاریخ شروع تعهد:", style = MaterialTheme.typography.labelLarge)
@@ -452,7 +503,7 @@ fun AddNewPersonDialog(
                             onClick = {
                                 if (!isSubmitting && (isAnonymous || name.isNotBlank())) {
                                     isSubmitting = true
-                                    val commitment = if (isMosqueCategory) 0.0 else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
+                                    val commitment = if (isMosqueCategory || isNonCommitted) 0.0 else (monthlyCommitment.toDoubleOrNull() ?: 0.0)
                                     val initial = initialPaymentAmount.toDoubleOrNull() ?: 0.0
                                     onConfirm(
                                         name,
@@ -462,13 +513,20 @@ fun AddNewPersonDialog(
                                         startMonth,
                                         startYear,
                                         initial,
-                                        initialPaymentMethod.code
+                                        initialPaymentMethod.code,
+                                        isNonCommitted
                                     )
                                 }
                             },
                             enabled = !isSubmitting && (isAnonymous || name.isNotBlank())
                         ) {
-                            Text(if (isAnonymous) "ثبت کمک" else "افزودن")
+                            Text(
+                                when {
+                                    isMosqueCategory && isAnonymous -> "ثبت کمک"
+                                    isNonCommitted && initialPaymentAmount.toDoubleOrNull().let { it != null && it > 0 } -> "ثبت پرداخت"
+                                    else -> "افزودن"
+                                }
+                            )
                         }
                         Button(
                             onClick = onDismiss,

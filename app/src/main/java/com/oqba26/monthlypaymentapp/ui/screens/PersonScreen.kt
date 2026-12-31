@@ -71,6 +71,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
+import com.oqba26.monthlypaymentapp.data.model.PaymentCategory
 import com.oqba26.monthlypaymentapp.data.provider.DailyBalanceAndReconciliation
 import com.oqba26.monthlypaymentapp.ui.components.*
 import com.oqba26.monthlypaymentapp.utils.formatNumberAsPersian
@@ -103,6 +104,7 @@ fun PersonScreen(
     viewModel: PersonViewModel,
     contactViewModel: ContactViewModel = hiltViewModel(),
     navController: NavController,
+    onOpenNonCommitted: (() -> Unit)? = null,
 ) {
     val searchQuery by viewModel.searchQuery.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
@@ -118,6 +120,7 @@ fun PersonScreen(
     val personForSmsDialog = contactState.personForSmsDialog
     
     val isAddPersonDialogShown by viewModel.showAddPersonDialog.collectAsState()
+    val addPersonAsNonCommitted by viewModel.addPersonAsNonCommitted.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val isSelectionMode by viewModel.isSelectionMode.collectAsState()
     val selectedIds by viewModel.selectedIds.collectAsState()
@@ -176,7 +179,8 @@ fun PersonScreen(
                     isMosqueCategory = (currentCategory == "mosque"),
                     dailyReconciliation = dailyReconciliation,
                     onOpenDailyReconciliation = { viewModel.onShowDailyReconciliation() },
-                    onOpenCycleReports = { viewModel.onShowFinancialReport(initialTab = 1) }
+                    onOpenCycleReports = { viewModel.onShowFinancialReport(initialTab = 1) },
+                    onOpenNonCommitted = onOpenNonCommitted
                 )
 
                 AppSearchBar(
@@ -376,7 +380,9 @@ fun PersonScreen(
         val currentCategory by viewModel.currentCategory.collectAsState()
         AddNewPersonDialog(
             isMosqueCategory = currentCategory == "mosque",
-            onConfirm = { name, phone, isAnon, commitment, month, year, initialPayment, initialPaymentMethod ->
+            initialIsNonCommitted = addPersonAsNonCommitted,
+            allowNonCommittedToggle = currentCategory != "mosque",
+            onConfirm = { name, phone, isAnon, commitment, month, year, initialPayment, initialPaymentMethod, isNonCommitted ->
                 viewModel.onEvent(
                     PersonScreenEvent.AddPerson(
                         name = name,
@@ -386,7 +392,8 @@ fun PersonScreen(
                         startMonth = month,
                         startYear = year,
                         initialPaymentAmount = initialPayment,
-                        initialPaymentMethod = initialPaymentMethod
+                        initialPaymentMethod = initialPaymentMethod,
+                        isNonCommitted = isNonCommitted
                     )
                 )
                 viewModel.onDismissAddPersonDialog()
@@ -465,7 +472,8 @@ fun DashboardCard(
     isMosqueCategory: Boolean = false,
     dailyReconciliation: DailyBalanceAndReconciliation = DailyBalanceAndReconciliation(),
     onOpenDailyReconciliation: () -> Unit = {},
-    onOpenCycleReports: () -> Unit = {}
+    onOpenCycleReports: () -> Unit = {},
+    onOpenNonCommitted: (() -> Unit)? = null
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = data.progress,
@@ -509,6 +517,13 @@ fun DashboardCard(
                 )
                 Text("${formatNumberAsPersian(data.totalIncome)} تومان", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
             }
+            if (!isMosqueCategory && data.nonCommittedMonthIncome > 0.0) {
+                Text(
+                    text = "متعهدین: ${formatNumberAsPersian(data.totalIncome - data.nonCommittedMonthIncome)} • غیرمتعهد: ${formatNumberAsPersian(data.nonCommittedMonthIncome)} تومان",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Column(
                 modifier = Modifier
@@ -541,6 +556,13 @@ fun DashboardCard(
                         )
                     }
                 }
+                if (!isMosqueCategory && data.nonCommittedCycleIncome > 0.0) {
+                    Text(
+                        text = "دوره جاری — متعهدین: ${formatNumberAsPersian(data.totalCycleIncome - data.nonCommittedCycleIncome)} • غیرمتعهد: ${formatNumberAsPersian(data.nonCommittedCycleIncome)} تومان",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (data.previousCycleTitle.isNotEmpty()) {
                     Text(
                         text = "دوره قبل (${data.previousCycleTitle}): ${formatNumberAsPersian(data.previousCycleIncome)} تومان • لمس برای کل دوره‌ها",
@@ -550,6 +572,18 @@ fun DashboardCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (!isMosqueCategory && data.nonCommittedCount > 0 && onOpenNonCommitted != null) {
+                Text(
+                    text = "افراد غیرمتعهد: ${data.nonCommittedCount.toString().toPersianDigits()} نفر • مشاهده لیست",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onOpenNonCommitted() }
+                        .padding(vertical = 2.dp)
+                )
             }
 
             if (financialReportData.totalOverdueDebt > 0 || financialReportData.debtors.isNotEmpty()) {
@@ -1004,6 +1038,15 @@ private fun CycleReportCard(cycle: CycleFinancialReport) {
                     }
                 }
 
+                if (cycle.nonCommittedTotal > 0.0) {
+                    Text(
+                        text = "متعهدین: ${formatNumberAsPersian(cycle.committedTotal)} • غیرمتعهد: ${formatNumberAsPersian(cycle.nonCommittedTotal)} تومان",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 val methodParts = buildList {
                     if (cycle.posTotal > 0) add("کارتخوان: ${formatNumberAsPersian(cycle.posTotal)}")
                     if (cycle.cardPostBankTotal > 0) add("کارت پست‌بانک: ${formatNumberAsPersian(cycle.cardPostBankTotal)}")
@@ -1057,13 +1100,31 @@ private fun CyclePersonGroupRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = detail.personName,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = detail.personName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (detail.isNonCommitted) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "غیرمتعهد",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = "بابت ${detail.targetMonthName} ${detail.targetYear.toString().toPersianDigits()} • ${detail.paymentMethod.shortTitle} • ${formatTimestampToPersianDate(detail.timestampMillis)}",
                     style = MaterialTheme.typography.labelSmall,
@@ -1229,6 +1290,7 @@ fun PersonListItem(
     index: Int,
     modifier: Modifier = Modifier,
     listType: PersonListType = PersonListType.UNPAID,
+    isNonCommittedList: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     reorderableState: org.burnoutcrew.reorderable.ReorderableLazyListState? = null,
@@ -1285,13 +1347,31 @@ fun PersonListItem(
             )
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    person.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Visible
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        person.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Visible
+                    )
+                    if (isNonCommittedList && person.isAnonymous) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "ناشناس",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 if (listType == PersonListType.PAID) {
                     person.lastPaymentTime?.let { time ->
                         Text(
@@ -1370,11 +1450,15 @@ fun PersonListItem(
                 )
             }
 
-            if (listType != PersonListType.PAID) {
+            if (listType != PersonListType.PAID || isNonCommittedList) {
                 Spacer(Modifier.width(4.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (person.hasPaidThisMonth) {
+                    if (isNonCommittedList) {
+                        IconButton(onClick = { onQuickPayClick(person) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Filled.Payments, contentDescription = "Pay", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    } else if (person.hasPaidThisMonth) {
                         Icon(Icons.Filled.Check, contentDescription = "Paid", tint = MaterialTheme.colorScheme.primary)
                     } else {
                         IconButton(onClick = { onQuickPayClick(person) }, modifier = Modifier.size(32.dp)) {
@@ -1384,7 +1468,7 @@ fun PersonListItem(
                     IconButton(onClick = { onArchiveClick(person) }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Filled.Archive, contentDescription = "Archive", tint = MaterialTheme.colorScheme.secondary)
                     }
-                    if (person.debtCount > 0) {
+                    if (!isNonCommittedList && person.debtCount > 0) {
                         IconButton(onClick = { onSmsClick(person) }, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Message,

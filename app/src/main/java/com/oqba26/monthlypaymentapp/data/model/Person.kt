@@ -9,6 +9,24 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
+object PaymentCategory {
+    const val SALARY = "salary"
+    const val SALARY_OTHER = "salary_other"
+    const val MOSQUE = "mosque"
+
+    fun isSalaryFamily(category: String): Boolean =
+        category == SALARY || category == SALARY_OTHER
+
+    fun formatPersonDisplayName(person: Person): String = when {
+        person.isAnonymous && person.category == MOSQUE -> "خیر ناشناس (${person.name})"
+        person.isAnonymous && person.category == SALARY_OTHER -> {
+            val trimmed = person.name.trim()
+            if (trimmed.isEmpty() || trimmed == "ناشناس") "ناشناس" else "ناشناس ($trimmed)"
+        }
+        else -> person.name
+    }
+}
+
 @Serializable
 @Entity(tableName = "persons")
 data class Person(
